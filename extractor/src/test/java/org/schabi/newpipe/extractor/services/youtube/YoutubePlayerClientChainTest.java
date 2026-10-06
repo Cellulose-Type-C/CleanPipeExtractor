@@ -1,0 +1,440 @@
+package org.schabi.newpipe.extractor.services.youtube;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.grack.nanojson.JsonObject;
+import com.grack.nanojson.JsonParser;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.downloader.Downloader;
+import org.schabi.newpipe.extractor.downloader.Request;
+import org.schabi.newpipe.extractor.downloader.Response;
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
+import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException;
+import org.schabi.newpipe.extractor.exceptions.PrivateContentException;
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
+import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
+import org.schabi.newpipe.extractor.localization.ContentCountry;
+import org.schabi.newpipe.extractor.localization.Localization;
+import org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper.PlayerResult;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Tests the order in which the clients of the chain are tried, and when the next one is tried,
+ * without network access: a scripted {@link Downloader} plays the role of YouTube.
+ */
+class YoutubePlayerClientChainTest {
+
+    private static final String VIDEO_ID = "abcdefghijk";
+    private static final List<YoutubePlayerClient> CHAIN = YoutubePlayerClient.DEFAULT_CHAIN;
+
+    private ScriptedYoutube youtube;
+    private YoutubePlayerClientHealth health;
+
+    /** A downloader which answers the requests of the player chain the way YouTube would. */
+    private static final class ScriptedYoutube extends Downloader {
+        final Map<String, String> playerResponses = new HashMap<>();
+        final Map<String, IOException> playerFailures = new HashMap<>();
+        final Map<String, ReCaptchaException> playerCaptchas = new HashMap<>();
+        /** The clients which were asked for a player response, in order. */
+        final List<String> playerRequests = new ArrayList<>();
+        int visitorRequests;
+
+        @Override
+        public Response execute(final Request request) throws IOException, ReCaptchaException {
+            final JsonObject body;
+            try {
+                body = JsonParser.object().from(new String(request.dataToSend(),
+                        StandardCharsets.UTF_8));
+            } catch (final Exception e) {
+                throw new IOException(e);
+            }
+            final String clientName = body.getObject("context").getObject("client")
+                    .getString("clientName");
+
+            if (request.url().contains("/visitor_id")) {
+                visitorRequests++;
+                return json("{\"responseContext\":{\"visitorData\":\"visitor-of-" + clientName
+                        + "-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}");
+            }
+
+            playerRequests.add(clientName);
+            if (playerFailures.containsKey(clientName)) {
+                throw playerFailures.get(clientName);
+            }
+            if (playerCaptchas.containsKey(clientName)) {
+                throw playerCaptchas.get(clientName);
+            }
+            final String response = playerResponses.get(clientName);
+            if (response == null) {
+                throw new IOException("Nothing scripted for " + clientName);
+            }
+            return json(response);
+        }
+
+        private static Response json(final String body) {
+            return new Response(200, "OK", Map.of("Content-Type", List.of("application/json")),
+                    body, "https://youtubei.googleapis.com/youtubei/v1/player");
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        youtube = new ScriptedYoutube();
+        NewPipe.init(youtube);
+        YoutubeStreamHelper.clearVisitorDataCache();
+        health = new YoutubePlayerClientHealth(1, Duration.ofMinutes(10),
+                new AtomicLong()::get);
+    }
+
+    // The responses YouTube gives
+
+    private static String ok() {
+        return ok(VIDEO_ID);
+    }
+
+    private static String ok(final String videoId) {
+        return "{\"playabilityStatus\":{\"status\":\"OK\"},"
+                + "\"videoDetails\":{\"videoId\":\"" + videoId + "\"},"
+                + "\"streamingData\":{\"formats\":[{\"itag\":18}],"
+                + "\"adaptiveFormats\":[{\"itag\":137},{\"itag\":140}]}}";
+    }
+
+    private static String refusal(final String status, final String reason) {
+        return "{\"playabilityStatus\":{\"status\":\"" + status + "\",\"reason\":\"" + reason
+                + "\"}}";
+    }
+
+    private static String botCheck() {
+        return refusal("LOGIN_REQUIRED", "Sign in to confirm you're not a bot");
+    }
+
+    private PlayerResult fetch() throws Exception {
+        return YoutubeStreamHelper.getPlayerResponse(CHAIN, health, ContentCountry.DEFAULT,
+                Localization.DEFAULT, VIDEO_ID);
+    }
+
+    private void scriptAll(final String response) {
+        for (final YoutubePlayerClient client : CHAIN) {
+            youtube.playerResponses.put(client.getClientName(), response);
+        }
+    }
+
+    // Order and fallback
+
+    @Test
+    void firstClientIsUsedWhenItWorks() throws Exception {
+        scriptAll(ok());
+
+        final PlayerResult result = fetch();
+
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+        assertEquals(List.of("VISIONOS"), youtube.playerRequests);
+        assertEquals(16, result.cpn().length());
+    }
+
+    @Test
+    void botCheckFallsBackToTheNextClient() throws Exception {
+        scriptAll(ok());
+        youtube.playerResponses.put("VISIONOS", botCheck());
+
+        final PlayerResult result = fetch();
+
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.IOS, result.client());
+        assertEquals(List.of("VISIONOS", "IOS"), youtube.playerRequests);
+    }
+
+    @Test
+    void eachClientGetsItsOwnNonce() throws Exception {
+        scriptAll(ok());
+        youtube.playerResponses.put("VISIONOS", botCheck());
+
+        final PlayerResult result = fetch();
+
+        // The nonce returned is the one sent to the client which is used
+        assertEquals(16, result.cpn().length());
+        assertEquals(YoutubePlayerClient.IOS, result.client());
+    }
+
+    @Test
+    void genericRefusalOfOneClientFallsBack() throws Exception {
+        scriptAll(ok());
+        youtube.playerResponses.put("VISIONOS", refusal("UNPLAYABLE",
+                "The page needs to be reloaded."));
+
+        assertEquals(YoutubePlayerClient.IOS, fetch().client());
+    }
+
+    @Test
+    void responseAboutAnotherVideoFallsBack() throws Exception {
+        scriptAll(ok());
+        youtube.playerResponses.put("VISIONOS", ok("zzzzzzzzzzz"));
+
+        final PlayerResult result = fetch();
+
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.IOS, result.client());
+    }
+
+    @Test
+    void responseWithoutStreamsFallsBack() throws Exception {
+        scriptAll(ok());
+        youtube.playerResponses.put("VISIONOS", "{\"playabilityStatus\":{\"status\":\"OK\"},"
+                + "\"videoDetails\":{\"videoId\":\"" + VIDEO_ID + "\"},\"streamingData\":{}}");
+
+        assertEquals(YoutubePlayerClient.IOS, fetch().client());
+    }
+
+    @Test
+    void liveStreamWithoutHlsManifestFallsBackToAClientWithOne() throws Exception {
+        final String live = "{\"playabilityStatus\":{\"status\":\"OK\"},"
+                + "\"videoDetails\":{\"videoId\":\"" + VIDEO_ID + "\",\"isLive\":true},"
+                + "\"streamingData\":{\"adaptiveFormats\":[{\"itag\":137}]%s}}";
+        scriptAll(String.format(live, ""));
+        youtube.playerResponses.put("IOS", String.format(live,
+                ",\"hlsManifestUrl\":\"https://manifest.googlevideo.com/api/manifest/hls\""));
+
+        final PlayerResult result = fetch();
+
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.IOS, result.client());
+    }
+
+    @Test
+    void liveStreamWithAnHlsManifestIsAccepted() throws Exception {
+        scriptAll("{\"playabilityStatus\":{\"status\":\"OK\"},"
+                + "\"videoDetails\":{\"videoId\":\"" + VIDEO_ID + "\",\"isLive\":true},"
+                + "\"streamingData\":{\"hlsManifestUrl\":\"https://manifest.googlevideo.com/x\"}}");
+
+        final PlayerResult result = fetch();
+
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+    }
+
+    @Test
+    void muxedFormatsOfAClientWhichCannotServeThemAreDropped() throws Exception {
+        youtube.playerResponses.put("VISIONOS", botCheck());
+        youtube.playerResponses.put("IOS", refusal("UNPLAYABLE", "The page needs to be reloaded."));
+        youtube.playerResponses.put("ANDROID_VR", ok());
+
+        final PlayerResult result = fetch();
+
+        assertEquals(YoutubePlayerClient.ANDROID_VR, result.client());
+        final JsonObject streamingData = result.playerResponse().getObject("streamingData");
+        assertFalse(streamingData.has("formats"));
+        assertEquals(2, streamingData.getArray("adaptiveFormats").size());
+    }
+
+    @Test
+    void muxedFormatsOfOtherClientsAreKept() throws Exception {
+        scriptAll(ok());
+
+        assertEquals(1, fetch().playerResponse().getObject("streamingData")
+                .getArray("formats").size());
+    }
+
+    // Refusals which come from the video
+
+    @Test
+    void ageRestrictionIsReturnedAtOnce() throws Exception {
+        scriptAll(refusal("LOGIN_REQUIRED", "Sign in to confirm your age"));
+
+        final PlayerResult result = fetch();
+
+        assertInstanceOf(AgeRestrictedContentException.class, result.failure());
+        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+        assertEquals(List.of("VISIONOS"), youtube.playerRequests);
+    }
+
+    @Test
+    void geographicRestrictionIsReturnedAtOnce() throws Exception {
+        scriptAll(refusal("UNPLAYABLE", "The uploader has not made this video available in your "
+                + "country"));
+
+        assertInstanceOf(GeographicRestrictionException.class, fetch().failure());
+        assertEquals(1, youtube.playerRequests.size());
+    }
+
+    @Test
+    void privateVideoIsReturnedAtOnce() throws Exception {
+        scriptAll("{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\","
+                + "\"reason\":\"Sign in to confirm\",\"messages\":[\"This is a private video.\"]}}");
+
+        assertInstanceOf(PrivateContentException.class, fetch().failure());
+        assertEquals(1, youtube.playerRequests.size());
+    }
+
+    @Test
+    void refusalWithAStatusAboutTheVideoIsReturnedAtOnce() throws Exception {
+        scriptAll(refusal("LIVE_STREAM_OFFLINE", "This live event will begin in a few moments."));
+
+        final PlayerResult result = fetch();
+
+        assertEquals(ContentNotAvailableException.class, result.failure().getClass());
+        assertEquals(1, youtube.playerRequests.size());
+    }
+
+    @Test
+    void genericRefusalOfAllClientsIsReturnedAfterTryingThem() throws Exception {
+        scriptAll(refusal("ERROR", "This video is unavailable"));
+
+        final PlayerResult result = fetch();
+
+        assertEquals(ContentNotAvailableException.class, result.failure().getClass());
+        // The first client is returned, and all of them were asked
+        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+        assertEquals(List.of("VISIONOS", "IOS", "ANDROID_VR", "ANDROID"), youtube.playerRequests);
+    }
+
+    @Test
+    void identicalBotChecksDoNotStopTheChain() throws Exception {
+        scriptAll(botCheck());
+        youtube.playerResponses.put("ANDROID", ok());
+
+        final PlayerResult result = fetch();
+
+        // The same refusal from several clients must not hide that a later one is served
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.ANDROID, result.client());
+        assertEquals(List.of("VISIONOS", "IOS", "ANDROID_VR", "ANDROID"), youtube.playerRequests);
+    }
+
+    @Test
+    void identicalBotChecksFromAllClientsReturnTheFirstOne() throws Exception {
+        scriptAll(botCheck());
+
+        final PlayerResult result = fetch();
+
+        assertInstanceOf(SignInConfirmNotBotException.class, result.failure());
+        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+        assertEquals(4, youtube.playerRequests.size());
+    }
+
+    @Test
+    void differentRefusalsTryAllClientsAndReturnTheFirstOne() throws Exception {
+        youtube.playerResponses.put("VISIONOS", botCheck());
+        youtube.playerResponses.put("IOS", refusal("UNPLAYABLE", "Not available 1"));
+        youtube.playerResponses.put("ANDROID_VR", refusal("ERROR", "Not available 2"));
+        youtube.playerResponses.put("ANDROID", refusal("UNPLAYABLE", "Not available 3"));
+
+        final PlayerResult result = fetch();
+
+        assertEquals(List.of("VISIONOS", "IOS", "ANDROID_VR", "ANDROID"), youtube.playerRequests);
+        assertInstanceOf(SignInConfirmNotBotException.class, result.failure());
+        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+        assertNotNull(result.playerResponse().getObject("playabilityStatus"));
+    }
+
+    // Errors which another client would not fix
+
+    @Test
+    void networkErrorIsNotRetriedWithAnotherClient() {
+        scriptAll(ok());
+        youtube.playerFailures.put("VISIONOS", new IOException("offline"));
+
+        assertThrows(IOException.class, this::fetch);
+        assertEquals(List.of("VISIONOS"), youtube.playerRequests);
+    }
+
+    @Test
+    void rateLimitIsNotRetriedWithAnotherClient() {
+        scriptAll(ok());
+        youtube.playerCaptchas.put("VISIONOS",
+                new ReCaptchaException("rate limited", "https://youtube.com"));
+
+        assertThrows(ReCaptchaException.class, this::fetch);
+        assertEquals(List.of("VISIONOS"), youtube.playerRequests);
+    }
+
+    // Health
+
+    @Test
+    void clientWhichFailedBeforeAnotherWorkedIsTriedLastFromThenOn() throws Exception {
+        scriptAll(ok());
+        youtube.playerResponses.put("VISIONOS", botCheck());
+
+        fetch();
+        youtube.playerRequests.clear();
+        final PlayerResult second = fetch();
+
+        // The threshold of the health in this test is 1, so VISIONOS is now tried last
+        assertEquals(YoutubePlayerClient.IOS, second.client());
+        assertEquals(List.of("IOS"), youtube.playerRequests);
+    }
+
+    @Test
+    void clientsAreNotBlamedWhenAllOfThemFail() throws Exception {
+        youtube.playerResponses.put("VISIONOS", botCheck());
+        youtube.playerResponses.put("IOS", refusal("UNPLAYABLE", "Not available 1"));
+        youtube.playerResponses.put("ANDROID_VR", refusal("ERROR", "Not available 2"));
+        youtube.playerResponses.put("ANDROID", refusal("UNPLAYABLE", "Not available 3"));
+        fetch();
+
+        // They would all be unhealthy with a threshold of 1 if the failures had been recorded
+        assertEquals(CHAIN, health.order(CHAIN));
+    }
+
+    @Test
+    void refusalFromTheVideoKeepsTheClientHealthy() throws Exception {
+        health.recordFailure(YoutubePlayerClient.VISIONOS);
+        youtube.playerResponses.put("IOS", refusal("LOGIN_REQUIRED",
+                "Sign in to confirm your age"));
+
+        assertInstanceOf(AgeRestrictedContentException.class, fetch().failure());
+        assertEquals(List.of("IOS"), youtube.playerRequests);
+        assertEquals(YoutubePlayerClient.IOS, health.order(CHAIN).get(0));
+    }
+
+    // Visitor data
+
+    @Test
+    void visitorDataIsRequestedOncePerClient() throws Exception {
+        scriptAll(ok());
+
+        fetch();
+        fetch();
+
+        assertEquals(1, youtube.visitorRequests);
+    }
+
+    @Test
+    void visitorDataOfEachClientIsRequestedWhenItIsTried() throws Exception {
+        scriptAll(ok());
+        youtube.playerResponses.put("VISIONOS", botCheck());
+
+        fetch();
+
+        assertEquals(2, youtube.visitorRequests);
+    }
+
+    @Test
+    void clientsAreDistinct() {
+        assertEquals(CHAIN.size(), CHAIN.stream().map(YoutubePlayerClient::getClientName)
+                .distinct().count());
+        assertNotEquals(YoutubePlayerClient.ANDROID.getUserAgent(null),
+                YoutubePlayerClient.ANDROID_VR.getUserAgent(null));
+        assertTrue(CHAIN.stream().allMatch(c -> c.createRequestInfo().clientInfo.clientName
+                .equals(c.getClientName())));
+    }
+}

@@ -56,6 +56,7 @@ import org.schabi.newpipe.extractor.stream.StreamExtractor;
 import org.schabi.newpipe.extractor.subscription.SubscriptionExtractor;
 import org.schabi.newpipe.extractor.suggestion.SuggestionExtractor;
 
+import java.io.IOException;
 import java.util.EnumSet;
 import java.util.List;
 
@@ -256,6 +257,30 @@ public class YoutubeService extends StreamingService {
     public CommentsExtractor getCommentsExtractor(final ListLinkHandler urlIdHandler)
             throws ExtractionException {
         return new YoutubeCommentsExtractor(this, urlIdHandler);
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Warm up
+    //////////////////////////////////////////////////////////////////////////*/
+
+    /**
+     * Prepares the data which the first stream extraction needs and which is the same for all of
+     * them, and opens the connections which it will use, so that the first video is not slower
+     * than the following ones.
+     *
+     * <p>
+     * Call it once from a background thread when the application starts, after initializing
+     * {@link org.schabi.newpipe.extractor.NewPipe}. It blocks until the work is done, and uses
+     * {@link #getLocalization()} and {@link #getContentCountry()}, which is what extractors use
+     * unless they are told otherwise. Calling it is optional, and a failure here does not prevent
+     * extractions, which will fetch what is missing themselves.
+     * </p>
+     *
+     * @throws IOException         if a network request fails
+     * @throws ExtractionException if YouTube returns something unexpected
+     */
+    public void warmUp() throws IOException, ExtractionException {
+        YoutubeStreamHelper.warmUp(getLocalization(), getContentCountry());
     }
 
     /*//////////////////////////////////////////////////////////////////////////

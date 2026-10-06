@@ -3,7 +3,16 @@ package org.schabi.newpipe.extractor.services.youtube;
 import com.grack.nanojson.JsonBuilder;
 import com.grack.nanojson.JsonObject;
 import com.grack.nanojson.JsonWriter;
+import org.schabi.newpipe.extractor.exceptions.AccountTerminatedException;
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
+import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException;
+import org.schabi.newpipe.extractor.exceptions.PaidContentException;
+import org.schabi.newpipe.extractor.exceptions.ParsingException;
+import org.schabi.newpipe.extractor.exceptions.PrivateContentException;
+import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
+import org.schabi.newpipe.extractor.exceptions.YoutubeMusicPremiumContentException;
 import org.schabi.newpipe.extractor.localization.ContentCountry;
 import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.utils.JsonUtils;
@@ -12,8 +21,14 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.Future;
 
 import static org.schabi.newpipe.extractor.NewPipe.getDownloader;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.CONTENT_CHECK_OK;
@@ -23,18 +38,106 @@ import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.VIDEO_ID;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.YOUTUBEI_V1_GAPIS_URL;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.YOUTUBEI_V1_URL;
+import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.generateContentPlaybackNonce;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.generateTParameter;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getClientVersion;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getValidJsonResponseBody;
-import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getVisionOsUserAgent;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getYouTubeHeaders;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.prepareJsonBuilder;
+import static org.schabi.newpipe.extractor.utils.Utils.isNullOrEmpty;
 
 public final class YoutubeStreamHelper {
 
     private static final String PLAYER = "player";
+    private static final String PLAYABILITY_STATUS = "playabilityStatus";
+    private static final String VIDEO_DETAILS = "videoDetails";
+    private static final String STREAMING_DATA = "streamingData";
+    private static final String FORMATS = "formats";
+    private static final String ADAPTIVE_FORMATS = "adaptiveFormats";
+    private static final String HLS_MANIFEST_URL = "hlsManifestUrl";
+    private static final String DASH_MANIFEST_URL = "dashManifestUrl";
+
+    /**
+     * The playability statuses for which a refusal which says nothing specific may come from the
+     * client rather than from the video. Others, such as an upcoming live stream, are about the
+     * video.
+     */
+    private static final Set<String> CLIENT_LEVEL_STATUSES =
+            Set.of("UNPLAYABLE", "ERROR", "LOGIN_REQUIRED");
+
+    /**
+     * How many times in a row a client must fail, and for how long it is then tried last.
+     */
+    private static final int CLIENT_FAILURE_THRESHOLD = 3;
+    private static final Duration CLIENT_COOLDOWN = Duration.ofMinutes(10);
+
+    private static final YoutubePlayerClientHealth CLIENT_HEALTH =
+            new YoutubePlayerClientHealth(CLIENT_FAILURE_THRESHOLD, CLIENT_COOLDOWN,
+                    System::nanoTime);
+
+    /**
+     * How long a {@code visitorData} is reused. A logged-out visitor keeps the same identity for
+     * far longer on the official website, and a value YouTube stops accepting earlier is replaced
+     * when its rejection is noticed.
+     */
+    private static final Duration VISITOR_DATA_TIME_TO_LIVE = Duration.ofHours(1);
+
+    private static final YoutubeVisitorDataCache VISITOR_DATA_CACHE =
+            new YoutubeVisitorDataCache(VISITOR_DATA_TIME_TO_LIVE, System::nanoTime);
 
     private YoutubeStreamHelper() {
+    }
+
+    /**
+     * Prepares everything which the first stream extraction would otherwise have to fetch before
+     * it can send its requests: the WEB client version and the {@code visitorData} of the clients
+     * used to extract streams. It also opens the connections to the hosts used by the requests,
+     * if the {@link org.schabi.newpipe.extractor.downloader.Downloader} reuses them.
+     *
+     * <p>
+     * It is meant to be called once from a background thread when the application starts, so that
+     * the first video does not take longer than the following ones. It blocks until all the work
+     * is done.
+     * </p>
+     *
+     * @param localization   the localization which the extractions will use
+     * @param contentCountry the content country which the extractions will use
+     */
+    public static void warmUp(@Nonnull final Localization localization,
+                              @Nonnull final ContentCountry contentCountry)
+            throws IOException, ExtractionException {
+        // The WEB client needs the client version before its visitorData can be requested. The
+        // VISIONOS one does not depend on anything, so request it in parallel
+        final Future<?> webFuture = YoutubeBackgroundExecutor.submit(() -> {
+            final InnertubeClientRequestInfo webClientRequestInfo =
+                    InnertubeClientRequestInfo.ofWebClient();
+            webClientRequestInfo.clientInfo.clientVersion = getClientVersion();
+            getVisitorData(webClientRequestInfo, localization, contentCountry,
+                    getYouTubeHeaders());
+            return null;
+        });
+
+        try {
+            getVisitorData(InnertubeClientRequestInfo.ofVisionOsClient(), localization,
+                    contentCountry, getPlayerHeaders(YoutubePlayerClient.VISIONOS, localization));
+            YoutubeBackgroundExecutor.await(webFuture);
+        } finally {
+            YoutubeBackgroundExecutor.cancelAll(webFuture);
+        }
+    }
+
+    /**
+     * Forgets the cached {@code visitorData} values, so that new ones are requested from YouTube.
+     */
+    public static void clearVisitorDataCache() {
+        VISITOR_DATA_CACHE.clear();
+    }
+
+    /**
+     * Forgets which clients have been failing, so that they are all tried in their normal order.
+     */
+    public static void clearClientHealth() {
+        CLIENT_HEALTH.clear();
     }
 
     @Nonnull
@@ -48,11 +151,8 @@ public final class YoutubeStreamHelper {
 
         final Map<String, List<String>> headers = getYouTubeHeaders();
 
-        // We must always pass a valid visitorData to get valid player responses, which needs to be
-        // got from YouTube
-        innertubeClientRequestInfo.clientInfo.visitorData =
-                YoutubeParsingHelper.getVisitorDataFromInnertube(innertubeClientRequestInfo,
-                        localization, contentCountry, headers, YOUTUBEI_V1_URL, null, false);
+        innertubeClientRequestInfo.clientInfo.visitorData = getVisitorData(
+                innertubeClientRequestInfo, localization, contentCountry, headers).value();
 
         final JsonBuilder<JsonObject> builder = prepareJsonBuilder(localization, contentCountry,
                 innertubeClientRequestInfo, null);
@@ -70,23 +170,232 @@ public final class YoutubeStreamHelper {
                         url, headers, body, localization)));
     }
 
+    /**
+     * The outcome of {@link #getPlayerResponse(ContentCountry, Localization, String)}.
+     *
+     * @param client         the client which the response comes from: the one whose streams must
+     *                       be used on success, or the first one which was tried on failure
+     * @param playerResponse the {@code player} response of {@code client}
+     * @param cpn            the content playback nonce which was sent to {@code client}, and which
+     *                       must be added to its streaming URLs
+     * @param failure        {@code null} if the response has streams which can be used, otherwise
+     *                       why no client could be used, which is what the caller should throw
+     */
+    public record PlayerResult(@Nonnull YoutubePlayerClient client,
+                               @Nonnull JsonObject playerResponse,
+                               @Nonnull String cpn,
+                               @Nullable ExtractionException failure) {
+    }
+
+    /**
+     * How a {@code player} response was found to be unusable.
+     *
+     * @param exception   what to throw if it is the answer of the last resort
+     * @param clientLevel whether another client might get a different answer, as opposed to a
+     *                    refusal which comes from the video and which all clients would give
+     */
+    private record Failure(@Nonnull ExtractionException exception, boolean clientLevel) {
+    }
+
+    /**
+     * Gets the {@code player} response of a video, trying one client after the other until one
+     * returns streams which can be used.
+     *
+     * <p>
+     * A client is only replaced by the next one if it fails in a way which another client may not:
+     * a bot check, an answer which only says that the video is unplayable or has an error, a
+     * response about another video, or a response without streams. Specific refusals which come
+     * from the video, such as an age restriction, a private video or a geographic restriction, are
+     * the same for all the clients and are returned at once. So are network errors, for which
+     * another client would not help.
+     * </p>
+     *
+     * <p>
+     * Refusals which look the same for several clients, such as a bot check or a message saying
+     * that the app is outdated, are not taken as coming from the video: they are what this method
+     * is made to work around, and another client may well still be served.
+     * </p>
+     *
+     * <p>
+     * Clients which have been failing are tried last, see {@link YoutubePlayerClientHealth}.
+     * </p>
+     *
+     * @return the response to use, whose {@link PlayerResult#failure()} is not {@code null} if no
+     * client returned streams
+     */
+    @Nonnull
+    public static PlayerResult getPlayerResponse(@Nonnull final ContentCountry contentCountry,
+                                                 @Nonnull final Localization localization,
+                                                 @Nonnull final String videoId)
+            throws IOException, ExtractionException {
+        return getPlayerResponse(YoutubePlayerClient.DEFAULT_CHAIN, CLIENT_HEALTH, contentCountry,
+                localization, videoId);
+    }
+
+    @Nonnull
+    static PlayerResult getPlayerResponse(@Nonnull final List<YoutubePlayerClient> clients,
+                                          @Nonnull final YoutubePlayerClientHealth health,
+                                          @Nonnull final ContentCountry contentCountry,
+                                          @Nonnull final Localization localization,
+                                          @Nonnull final String videoId)
+            throws IOException, ExtractionException {
+        PlayerResult firstResult = null;
+        final List<YoutubePlayerClient> failedClients = new ArrayList<>();
+
+        for (final YoutubePlayerClient client : health.order(clients)) {
+            // A nonce must be different for each client
+            final String cpn = generateContentPlaybackNonce();
+            final JsonObject response = getPlayerResponse(client, contentCountry, localization,
+                    videoId, cpn);
+
+            final Failure failure = findFailure(client, response, videoId);
+            if (failure == null) {
+                health.recordSuccess(client);
+                // Now that a client is known to work, the ones which failed before it are the
+                // ones which are at fault. If all fail it is more likely the video.
+                failedClients.forEach(health::recordFailure);
+
+                if (!client.areMuxedFormatsUsable()) {
+                    response.getObject(STREAMING_DATA).remove(FORMATS);
+                }
+                return new PlayerResult(client, response, cpn, null);
+            }
+
+            final PlayerResult result = new PlayerResult(client, response, cpn,
+                    failure.exception());
+            if (!failure.clientLevel()) {
+                // The client did its job, the video can't be played
+                health.recordSuccess(client);
+                return result;
+            }
+
+            if (firstResult == null) {
+                firstResult = result;
+            }
+            failedClients.add(client);
+        }
+
+        // The list of clients is not empty, so one of them has been tried
+        return Objects.requireNonNull(firstResult);
+    }
+
+    /**
+     * Checks whether a {@code player} response can be used.
+     *
+     * @return {@code null} if it can, otherwise why it can't
+     */
+    @Nullable
+    private static Failure findFailure(@Nonnull final YoutubePlayerClient client,
+                                       @Nonnull final JsonObject response,
+                                       @Nonnull final String videoId) {
+        final JsonObject playabilityStatus = response.getObject(PLAYABILITY_STATUS);
+        try {
+            checkPlayabilityStatus(playabilityStatus);
+        } catch (final ParsingException e) {
+            final String status = playabilityStatus.getString("status", "");
+            // The exception of a refusal which is not specific is the plain one
+            final boolean clientLevel = e instanceof SignInConfirmNotBotException
+                    || (e.getClass() == ContentNotAvailableException.class
+                    && CLIENT_LEVEL_STATUSES.contains(status.toUpperCase(Locale.ROOT)));
+            return new Failure(e, clientLevel);
+        }
+
+        if (!videoId.equals(response.getObject(VIDEO_DETAILS).getString("videoId"))) {
+            return clientLevelFailure(client, "player response is not valid");
+        }
+
+        final JsonObject streamingData = response.getObject(STREAMING_DATA);
+        if (streamingData.getArray(FORMATS).isEmpty()
+                && streamingData.getArray(ADAPTIVE_FORMATS).isEmpty()
+                && isNullOrEmpty(streamingData.getString(HLS_MANIFEST_URL))
+                && isNullOrEmpty(streamingData.getString(DASH_MANIFEST_URL))) {
+            return clientLevelFailure(client, "player response has no streams");
+        }
+
+        if (response.getObject(VIDEO_DETAILS).getBoolean("isLive", false)
+                && isNullOrEmpty(streamingData.getString(HLS_MANIFEST_URL))) {
+            // Without a manifest, the streams of a running live stream can't be played
+            return clientLevelFailure(client, "player response of a live stream has no HLS "
+                    + "manifest");
+        }
+
+        return null;
+    }
+
+    @Nonnull
+    private static Failure clientLevelFailure(@Nonnull final YoutubePlayerClient client,
+                                              @Nonnull final String message) {
+        return new Failure(new ExtractionException(client.getClientName() + " " + message), true);
+    }
+
+    /**
+     * Gets the {@code player} response of the VISIONOS client.
+     *
+     * @deprecated use {@link #getPlayerResponse(ContentCountry, Localization, String)}, which
+     * also tries other clients
+     */
+    @Deprecated
     public static JsonObject getVisionOsPlayerResponse(@Nonnull final ContentCountry contentCountry,
                                                        @Nonnull final Localization localization,
                                                        @Nonnull final String videoId,
                                                        @Nonnull final String cpn)
             throws IOException, ExtractionException {
-        final InnertubeClientRequestInfo innertubeClientRequestInfo =
-                InnertubeClientRequestInfo.ofVisionOsClient();
+        return getPlayerResponse(YoutubePlayerClient.VISIONOS, contentCountry, localization,
+                videoId, cpn);
+    }
 
-        final Map<String, List<String>> headers = Map.of("User-Agent",
-                List.of(getVisionOsUserAgent(localization)), "X-Goog-Api-Format-Version",
-                List.of("2"));
+    /**
+     * Gets the {@code player} response of one client, without checking it.
+     */
+    @Nonnull
+    static JsonObject getPlayerResponse(@Nonnull final YoutubePlayerClient client,
+                                        @Nonnull final ContentCountry contentCountry,
+                                        @Nonnull final Localization localization,
+                                        @Nonnull final String videoId,
+                                        @Nonnull final String cpn)
+            throws IOException, ExtractionException {
+        final InnertubeClientRequestInfo innertubeClientRequestInfo = client.createRequestInfo();
 
-        // We must always pass a valid visitorData to get valid player responses, which needs to be
-        // got from YouTube
-        innertubeClientRequestInfo.clientInfo.visitorData =
-                YoutubeParsingHelper.getVisitorDataFromInnertube(innertubeClientRequestInfo,
-                localization, contentCountry, headers, YOUTUBEI_V1_URL, null, false);
+        final Map<String, List<String>> headers = getPlayerHeaders(client, localization);
+
+        YoutubeVisitorDataCache.Lookup visitorData = getVisitorData(
+                innertubeClientRequestInfo, localization, contentCountry, headers);
+        JsonObject playerResponse = requestPlayerResponse(innertubeClientRequestInfo,
+                visitorData.value(), contentCountry, localization, videoId, cpn, headers);
+
+        if (!visitorData.fresh() && isRejectedPlayerResponse(playerResponse, videoId)) {
+            // The cached visitorData may have expired or been flagged by YouTube, so retry once
+            // with a new one. Not done for a fresh value, as a new one would not change anything.
+            VISITOR_DATA_CACHE.invalidate(getVisitorDataKey(innertubeClientRequestInfo,
+                    localization, contentCountry), visitorData.value());
+            visitorData = getVisitorData(innertubeClientRequestInfo, localization, contentCountry,
+                    headers);
+            playerResponse = requestPlayerResponse(innertubeClientRequestInfo,
+                    visitorData.value(), contentCountry, localization, videoId, cpn, headers);
+        }
+
+        return playerResponse;
+    }
+
+    @Nonnull
+    private static Map<String, List<String>> getPlayerHeaders(
+            @Nonnull final YoutubePlayerClient client,
+            @Nonnull final Localization localization) {
+        return Map.of("User-Agent", List.of(client.getUserAgent(localization)),
+                "X-Goog-Api-Format-Version", List.of("2"));
+    }
+
+    @Nonnull
+    private static JsonObject requestPlayerResponse(
+            @Nonnull final InnertubeClientRequestInfo innertubeClientRequestInfo,
+            @Nonnull final String visitorData,
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final Localization localization,
+            @Nonnull final String videoId,
+            @Nonnull final String cpn,
+            @Nonnull final Map<String, List<String>> headers)
+            throws IOException, ExtractionException {
+        innertubeClientRequestInfo.clientInfo.visitorData = visitorData;
 
         final JsonBuilder<JsonObject> builder = prepareJsonBuilder(localization, contentCountry,
                 innertubeClientRequestInfo, null);
@@ -101,6 +410,131 @@ public final class YoutubeStreamHelper {
 
         return JsonUtils.toJsonObject(getValidJsonResponseBody(
                 getDownloader().postWithContentTypeJson(url, headers, body, localization)));
+    }
+
+    /**
+     * Checks whether a player response looks like YouTube refused to serve this visitor, which a
+     * new {@code visitorData} can fix: a bot check, or a response about another video.
+     *
+     * <p>
+     * Other failures, such as age restrictions, are not related to the visitor and are left to
+     * the caller.
+     * </p>
+     */
+    private static boolean isRejectedPlayerResponse(
+            @Nonnull final JsonObject playerResponse,
+            @Nonnull final String videoId) {
+        if (!videoId.equals(playerResponse.getObject(VIDEO_DETAILS).getString("videoId"))) {
+            return true;
+        }
+
+        final JsonObject playabilityStatus = playerResponse.getObject(PLAYABILITY_STATUS);
+        return "LOGIN_REQUIRED".equalsIgnoreCase(playabilityStatus.getString("status"))
+                && playabilityStatus.getString("reason", "").contains("a bot");
+    }
+
+    /**
+     * Checks the {@code playabilityStatus} of a {@code player} response.
+     *
+     * @param playabilityStatus the {@code playabilityStatus} object of the response
+     * @throws ParsingException if the content can't be played: a more specific exception when the
+     *                          reason is known, otherwise a {@link ContentNotAvailableException}
+     */
+    public static void checkPlayabilityStatus(@Nonnull final JsonObject playabilityStatus)
+            throws ParsingException {
+        final String status = playabilityStatus.getString("status");
+        if (status == null || status.equalsIgnoreCase("ok")) {
+            return;
+        }
+
+        final String reason = playabilityStatus.getString("reason");
+
+        if (reason != null) {
+            if (status.equalsIgnoreCase("login_required")) {
+                // YouTube has used both wordings, depending on the client and the date
+                if (reason.contains("inappropriate for some users")
+                        || reason.contains("confirm your age")) {
+                    throw new AgeRestrictedContentException(
+                            "This age-restricted video cannot be watched anonymously");
+                }
+
+                if (playabilityStatus.getArray("messages")
+                        .stream()
+                        .filter(String.class::isInstance)
+                        .map(String.class::cast)
+                        .anyMatch(message -> !isNullOrEmpty(message)
+                                && message.contains("private"))) {
+                    throw new PrivateContentException("This video is private");
+                }
+
+                if (reason.contains("a bot")) {
+                    throw new SignInConfirmNotBotException(
+                            "YouTube probably temporarily blocked anonymous watch access with this"
+                                    + " IP , got error " + status + ": \"" + reason + "\"");
+                }
+            }
+
+            if (status.equalsIgnoreCase("unplayable") || status.equalsIgnoreCase("error")) {
+                if (reason.contains("Music Premium")) {
+                    throw new YoutubeMusicPremiumContentException();
+                }
+
+                if (reason.contains("payment")) {
+                    throw new PaidContentException("This video is a paid video");
+                }
+
+                if (reason.contains("members")) {
+                    throw new PaidContentException("This video is only available for members of "
+                            + "the channel of this video");
+                }
+
+                if (reason.contains("country")) {
+                    throw new GeographicRestrictionException(
+                            "This video is not available in client's country.");
+                }
+
+                if (reason.contains("closed") || reason.contains("terminated")) {
+                    throw new AccountTerminatedException(reason);
+                }
+            }
+        }
+
+        throw new ContentNotAvailableException("Got error " + status + ": \"" + reason + "\"");
+    }
+
+    /**
+     * Gets the {@code visitorData} to use for a client, from the cache if possible.
+     *
+     * <p>
+     * A valid one must always be passed to get valid player responses, and it needs to come from
+     * YouTube.
+     * </p>
+     */
+    @Nonnull
+    private static YoutubeVisitorDataCache.Lookup getVisitorData(
+            @Nonnull final InnertubeClientRequestInfo innertubeClientRequestInfo,
+            @Nonnull final Localization localization,
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final Map<String, List<String>> headers)
+            throws IOException, ExtractionException {
+        return VISITOR_DATA_CACHE.get(
+                getVisitorDataKey(innertubeClientRequestInfo, localization, contentCountry),
+                () -> {
+                    // The request must not carry the value which is being replaced
+                    innertubeClientRequestInfo.clientInfo.visitorData = null;
+                    return YoutubeParsingHelper.getVisitorDataFromInnertube(
+                            innertubeClientRequestInfo, localization, contentCountry, headers,
+                            YOUTUBEI_V1_URL, null, false);
+                });
+    }
+
+    @Nonnull
+    private static String getVisitorDataKey(
+            @Nonnull final InnertubeClientRequestInfo innertubeClientRequestInfo,
+            @Nonnull final Localization localization,
+            @Nonnull final ContentCountry contentCountry) {
+        return innertubeClientRequestInfo.clientInfo.clientName + '|'
+                + localization.getLocalizationCode() + '|' + contentCountry.getCountryCode();
     }
 
     private static void addVideoIdCpnAndOkChecks(@Nonnull final JsonBuilder<JsonObject> builder,

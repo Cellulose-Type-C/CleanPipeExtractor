@@ -1,8 +1,6 @@
 package org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators;
 
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getOriginReferrerHeaders;
-import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getVisionOsUserAgent;
-import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.isVisionOsStreamingUrl;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.isWebStreamingUrl;
 import static org.schabi.newpipe.extractor.utils.Utils.isNullOrEmpty;
 
@@ -13,6 +11,7 @@ import org.schabi.newpipe.extractor.downloader.Response;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.services.youtube.DeliveryType;
 import org.schabi.newpipe.extractor.services.youtube.ItagItem;
+import org.schabi.newpipe.extractor.services.youtube.YoutubePlayerClient;
 import org.schabi.newpipe.extractor.stream.AudioTrackType;
 import org.schabi.newpipe.extractor.utils.ManifestCreatorCache;
 import org.w3c.dom.Attr;
@@ -28,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -581,7 +581,7 @@ public final class YoutubeDashManifestCreatorsUtils {
      *     <ul>
      *         <li>the base URL of the stream, to which are appended {@link #SQ_0} and
      *         {@link #RN_0} parameters, with a {@code POST} request for streaming URLs from
-     *         {@code WEB}, and {@code VISIONOS} clients;</li>
+     *         {@code WEB} client and the clients of {@link YoutubePlayerClient};</li>
      *         <li>for streaming URLs from HTML5 clients, the {@link #ALR_YES} param is also added.
      *         </li>
      *     </ul>
@@ -611,13 +611,18 @@ public final class YoutubeDashManifestCreatorsUtils {
                 return getStreamingWebUrlWithoutRedirects(downloader, baseStreamingUrl,
                         mimeTypeExpected);
             }
-        } else if (isVisionOsStreamingUrl(baseStreamingUrl)) {
-            try {
-                return downloader.post(baseStreamingUrl,
-                        Map.of("User-Agent", List.of(getVisionOsUserAgent(null))),
-                        "".getBytes(StandardCharsets.UTF_8));
-            } catch (final IOException | ExtractionException e) {
-                throw new CreationException("Could not get the VISIONOS streaming URL response", e);
+        } else {
+            final Optional<YoutubePlayerClient> client =
+                    YoutubePlayerClient.ofStreamingUrl(baseStreamingUrl);
+            if (client.isPresent()) {
+                try {
+                    return downloader.post(baseStreamingUrl,
+                            Map.of("User-Agent", List.of(client.get().getUserAgent(null))),
+                            "".getBytes(StandardCharsets.UTF_8));
+                } catch (final IOException | ExtractionException e) {
+                    throw new CreationException("Could not get the "
+                            + client.get().getClientName() + " streaming URL response", e);
+                }
             }
         }
 

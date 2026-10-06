@@ -31,7 +31,6 @@ import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.RACY_CHECK_OK;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.VIDEO_ID;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.fixThumbnailUrl;
-import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.generateContentPlaybackNonce;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getImagesFromThumbnailsArray;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getJsonPostResponse;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getTextFromObject;
@@ -48,16 +47,8 @@ import org.schabi.newpipe.extractor.MetaInfo;
 import org.schabi.newpipe.extractor.MultiInfoItemsCollector;
 import org.schabi.newpipe.extractor.StreamingService;
 import org.schabi.newpipe.extractor.downloader.Downloader;
-import org.schabi.newpipe.extractor.exceptions.AccountTerminatedException;
-import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
-import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
-import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException;
-import org.schabi.newpipe.extractor.exceptions.PaidContentException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
-import org.schabi.newpipe.extractor.exceptions.PrivateContentException;
-import org.schabi.newpipe.extractor.exceptions.YoutubeMusicPremiumContentException;
-import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
 import org.schabi.newpipe.extractor.linkhandler.LinkHandler;
 import org.schabi.newpipe.extractor.localization.ContentCountry;
 import org.schabi.newpipe.extractor.localization.DateWrapper;
@@ -66,8 +57,10 @@ import org.schabi.newpipe.extractor.localization.TimeAgoParser;
 import org.schabi.newpipe.extractor.localization.TimeAgoPatternsManager;
 import org.schabi.newpipe.extractor.services.youtube.ItagItem;
 import org.schabi.newpipe.extractor.services.youtube.PoTokenProvider;
+import org.schabi.newpipe.extractor.services.youtube.YoutubeBackgroundExecutor;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeMetaInfoHelper;
+import org.schabi.newpipe.extractor.services.youtube.YoutubePlayerClient;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeChannelLinkHandlerFactory;
@@ -98,6 +91,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.Future;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -124,8 +118,12 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     private JsonObject playerResponse;
     private JsonObject nextResponse;
 
+    /**
+     * The client which the player response and the streaming data come from.
+     */
+    private YoutubePlayerClient streamingClient;
     @Nullable
-    private JsonObject visionOsStreamingData;
+    private JsonObject clientStreamingData;
 
     private JsonObject videoPrimaryInfoRenderer;
     private JsonObject videoSecondaryInfoRenderer;
@@ -135,11 +133,11 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     private int ageLimit = -1;
     private StreamType streamType;
 
-    // We need to store the contentPlaybackNonces because we need to append them to videoplayback
+    // We need to store the contentPlaybackNonce because we need to append it to videoplayback
     // URLs (with the cpn parameter).
-    // Also because a nonce should be unique, it should be different between clients used, so
-    // three different strings are used.
-    private String visionOsCpn;
+    // Also because a nonce should be unique, it is different for each client which was asked for
+    // a player response, and this is the one which was sent to the client of the streaming data.
+    private String streamingCpn;
 
     public YoutubeStreamExtractor(final StreamingService service, final LinkHandler linkHandler) {
         super(service, linkHandler);
@@ -317,7 +315,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             return Long.parseLong(duration);
         } catch (final Exception e) {
             return getDurationFromFirstAdaptiveFormat(Collections.singletonList(
-                    visionOsStreamingData));
+                    clientStreamingData));
         }
     }
 
@@ -618,7 +616,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         // response
         return getManifestUrl(
                 "hls",
-                List.of(new Pair<>(visionOsStreamingData, null)),
+                List.of(new Pair<>(clientStreamingData, null)),
                 "");
     }
 
@@ -818,11 +816,128 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         final Localization localization = getExtractorLocalization();
         final ContentCountry contentCountry = getExtractorContentCountry();
 
-        fetchVisionOsClient(localization, contentCountry, videoId);
-        setStreamType();
+        // Only the player response is needed to play the content, and the WEB metadata and the
+        // next response are independent of it and of each other. Send them in parallel instead
+        // of one after the other, which makes the wall time the longest of the requests instead
+        // of their sum. The player response is requested on this thread, as it is the one which
+        // must never wait for a free background thread. The background requests do not generate
+        // random values, so the sequence of generated values stays deterministic.
 
-        fetchWebClientMetadataAndSetThumbnails(localization, contentCountry, videoId);
+        final Future<JsonObject> webMetadataFuture = YoutubeBackgroundExecutor.submit(() ->
+                fetchWebClientMetadata(localization, contentCountry, videoId));
+        final Future<JsonObject> nextFuture = YoutubeBackgroundExecutor.submit(() ->
+                fetchNextResponse(localization, contentCountry, videoId));
 
+        try {
+            fetchPlayerResponse(localization, contentCountry, videoId);
+            setStreamType();
+
+            // Never throws, a missing WEB response is handled when applying it
+            setMetadataAndThumbnails(YoutubeBackgroundExecutor.await(webMetadataFuture));
+
+            nextResponse = YoutubeBackgroundExecutor.await(nextFuture);
+        } finally {
+            // Does nothing for the requests which are done, and stops the ones which are not
+            // needed any more if an earlier one failed
+            YoutubeBackgroundExecutor.cancelAll(webMetadataFuture, nextFuture);
+        }
+    }
+
+    /**
+     * Fetches the player response which the streams come from, from the first client of the
+     * chain which can be used.
+     *
+     * @see YoutubeStreamHelper#getPlayerResponse(ContentCountry, Localization, String)
+     */
+    private void fetchPlayerResponse(@Nonnull final Localization localization,
+                                     @Nonnull final ContentCountry contentCountry,
+                                     @Nonnull final String videoId) throws IOException,
+            ExtractionException {
+        final YoutubeStreamHelper.PlayerResult result = YoutubeStreamHelper.getPlayerResponse(
+                contentCountry, localization, videoId);
+
+        // Set before throwing, as the error message of the response is read after a failure
+        playerResponse = result.playerResponse();
+        if (result.failure() != null) {
+            throw result.failure();
+        }
+
+        streamingClient = result.client();
+        streamingCpn = result.cpn();
+        clientStreamingData = playerResponse.getObject(STREAMING_DATA);
+
+        playerCaptionsTracklistRenderer = playerResponse.getObject(CAPTIONS)
+                .getObject(PLAYER_CAPTIONS_TRACKLIST_RENDERER);
+    }
+
+    /**
+     * Fetches the WEB player response which is used for the metadata and thumbnails.
+     *
+     * <p>
+     * We don't {@link #checkPlayabilityStatus(JsonObject)} here, because we use this request
+     * exclusively for metadata, not for extracting streams. It turns out that when YouTube
+     * returns a playability status error, the metadata may still be there.
+     * </p>
+     *
+     * @return the response, or {@code null} if it could not be fetched or is not valid. Exceptions
+     * are ignored, as this request is not compulsory to play contents.
+     */
+    @Nullable
+    private static JsonObject fetchWebClientMetadata(
+            @Nonnull final Localization localization,
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final String videoId) {
+        try {
+            final JsonObject webPlayerResponse = YoutubeStreamHelper.getWebMetadataPlayerResponse(
+                    localization, contentCountry, videoId);
+            return isPlayerResponseNotValid(webPlayerResponse, videoId) ? null : webPlayerResponse;
+        } catch (final Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Sets the metadata and the thumbnails from the WEB player response, falling back to the
+     * streaming client one if there is none or it can't be parsed.
+     *
+     * @param webPlayerResponse the result of {@link #fetchWebClientMetadata}
+     */
+    private void setMetadataAndThumbnails(@Nullable final JsonObject webPlayerResponse) {
+        try {
+            if (webPlayerResponse == null) {
+                throw new IllegalStateException("No WEB player response");
+            }
+
+            // The microformat JSON object of the content is only returned on the WEB client,
+            // so we need to store it instead of getting it directly from the playerResponse
+            playerMicroFormatRenderer = webPlayerResponse.getObject("microformat")
+                    .getObject("playerMicroformatRenderer");
+
+            // Try to use web player response thumbnails first, as they should contain higher
+            // quality ones than mobile clients
+            final JsonObject thumbnailWebJsonObj = webPlayerResponse.getObject(VIDEO_DETAILS)
+                    .getObject(THUMBNAIL);
+            if (thumbnailWebJsonObj.containsKey(THUMBNAILS)) {
+                thumbnailsArray = thumbnailWebJsonObj.getArray(THUMBNAILS);
+            } else {
+                thumbnailsArray = playerResponse.getObject(VIDEO_DETAILS)
+                        .getObject(THUMBNAIL)
+                        .getArray(THUMBNAILS);
+            }
+        } catch (final Exception e) {
+            // Set thumbnails from playerResponse
+            playerMicroFormatRenderer = new JsonObject();
+            thumbnailsArray = playerResponse.getObject(VIDEO_DETAILS)
+                    .getObject(THUMBNAIL)
+                    .getArray(THUMBNAILS);
+        }
+    }
+
+    @Nonnull
+    private static JsonObject fetchNextResponse(@Nonnull final Localization localization,
+                                                @Nonnull final ContentCountry contentCountry,
+                                                @Nonnull final String videoId)
+            throws IOException, ExtractionException {
         final byte[] nextBody = JsonWriter.string(
                 prepareDesktopJsonBuilder(localization, contentCountry)
                         .value(VIDEO_ID, videoId)
@@ -830,128 +945,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
                         .value(RACY_CHECK_OK, true)
                         .done())
                 .getBytes(StandardCharsets.UTF_8);
-        nextResponse = getJsonPostResponse(NEXT, nextBody, localization);
-    }
-
-    private static void checkPlayabilityStatus(@Nonnull final JsonObject playabilityStatus)
-            throws ParsingException {
-        final String status = playabilityStatus.getString("status");
-        if (status == null || status.equalsIgnoreCase("ok")) {
-            return;
-        }
-
-        final String reason = playabilityStatus.getString("reason");
-
-        if (reason != null) {
-            if (status.equalsIgnoreCase("login_required")) {
-                if (reason.contains("inappropriate for some users")) {
-                    throw new AgeRestrictedContentException(
-                            "This age-restricted video cannot be watched anonymously");
-                }
-
-                if (playabilityStatus.getArray("messages")
-                        .stream()
-                        .filter(String.class::isInstance)
-                        .map(String.class::cast)
-                        .anyMatch(message -> !isNullOrEmpty(message)
-                                && message.contains("private"))) {
-                    throw new PrivateContentException("This video is private");
-                }
-
-                if (reason.contains("a bot")) {
-                    throw new SignInConfirmNotBotException(
-                            "YouTube probably temporarily blocked anonymous watch access with this"
-                                    + " IP , got error " + status + ": \"" + reason + "\"");
-                }
-            }
-
-            if (status.equalsIgnoreCase("unplayable") || status.equalsIgnoreCase("error")) {
-                if (reason.contains("Music Premium")) {
-                    throw new YoutubeMusicPremiumContentException();
-                }
-
-                if (reason.contains("payment")) {
-                    throw new PaidContentException("This video is a paid video");
-                }
-
-                if (reason.contains("members")) {
-                    throw new PaidContentException("This video is only available for members of "
-                            + "the channel of this video");
-                }
-
-                if (reason.contains("country")) {
-                    throw new GeographicRestrictionException(
-                            "This video is not available in client's country.");
-                }
-
-                if (reason.contains("closed") || reason.contains("terminated")) {
-                    throw new AccountTerminatedException(reason);
-                }
-            }
-        }
-
-        throw new ContentNotAvailableException("Got error " + status + ": \"" + reason + "\"");
-    }
-
-    private void fetchVisionOsClient(@Nonnull final Localization localization,
-                                     @Nonnull final ContentCountry contentCountry,
-                                     @Nonnull final String videoId) throws IOException,
-            ExtractionException {
-        visionOsCpn = generateContentPlaybackNonce();
-
-        playerResponse = YoutubeStreamHelper.getVisionOsPlayerResponse(contentCountry,
-                localization, videoId, visionOsCpn);
-
-        checkPlayabilityStatus(playerResponse.getObject(PLAYABILITY_STATUS));
-        if (isPlayerResponseNotValid(playerResponse, videoId)) {
-            throw new ExtractionException("VISIONOS player response is not valid");
-        }
-
-        visionOsStreamingData = playerResponse.getObject(STREAMING_DATA);
-
-        playerCaptionsTracklistRenderer = playerResponse.getObject(CAPTIONS)
-                .getObject(PLAYER_CAPTIONS_TRACKLIST_RENDERER);
-    }
-
-    private void fetchWebClientMetadataAndSetThumbnails(
-            @Nonnull final Localization localization,
-            @Nonnull final ContentCountry contentCountry,
-            @Nonnull final String videoId) {
-        try {
-            final JsonObject webPlayerResponse = YoutubeStreamHelper.getWebMetadataPlayerResponse(
-                    localization, contentCountry, videoId);
-
-            // Important note: we don't checkPlayabilityStatus() here, because we use this request
-            // exclusively for metadata, not for extracting streams. It turns out that when
-            // YouTube returns a playability status error, the metadata may still be there.
-
-            if (!isPlayerResponseNotValid(webPlayerResponse, videoId)) {
-                // The microformat JSON object of the content is only returned on the WEB client,
-                // so we need to store it instead of getting it directly from the playerResponse
-                playerMicroFormatRenderer = webPlayerResponse.getObject("microformat")
-                        .getObject("playerMicroformatRenderer");
-
-                // Try to use web player response thumbnails first, as they should contain higher
-                // quality ones than mobile clients
-                final JsonObject thumbnailWebJsonObj = webPlayerResponse.getObject(VIDEO_DETAILS)
-                        .getObject(THUMBNAIL);
-                if (thumbnailWebJsonObj.containsKey(THUMBNAILS)) {
-                    thumbnailsArray = thumbnailWebJsonObj.getArray(THUMBNAILS);
-                } else {
-                    thumbnailsArray = playerResponse.getObject(VIDEO_DETAILS)
-                            .getObject(THUMBNAIL)
-                            .getArray(THUMBNAILS);
-                }
-            }
-        } catch (final Exception e) {
-            // Ignore exceptions related to WEB client fetching or parsing, as it is not
-            // compulsory to play contents
-            // Set thumbnails from playerResponse
-            playerMicroFormatRenderer = new JsonObject();
-            thumbnailsArray = playerResponse.getObject(VIDEO_DETAILS)
-                    .getObject(THUMBNAIL)
-                    .getArray(THUMBNAILS);
-        }
+        return getJsonPostResponse(NEXT, nextBody, localization);
     }
 
     /**
@@ -1040,7 +1034,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             final List<T> streamList = new ArrayList<>();
 
             java.util.stream.Stream.of(
-                    new Pair<>(visionOsStreamingData, new Pair<>(visionOsCpn, (String) null)))
+                    new Pair<>(clientStreamingData, new Pair<>(streamingCpn, (String) null)))
                     .flatMap(pair -> getStreamsFromStreamingDataKey(
                             videoId,
                             pair.getFirst(),

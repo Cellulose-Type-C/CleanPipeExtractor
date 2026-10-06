@@ -43,4 +43,41 @@ final class ClientsConstants {
     // See https://theapplewiki.com/wiki/Firmware/Apple_Vision/26.x
     static final String VISIONOS_VERSION = "26.6.0.23O770";
     static final String VISIONOS_USER_AGENT_VERSION = "26_6_0";
+
+    // Fallback clients of the player response chain, see YoutubePlayerClient.
+    // The versions and the devices are the ones of the official apps and need to be updated from
+    // time to time, as YouTube eventually refuses outdated ones with an error saying that the
+    // app needs to be updated.
+
+    // iOS client fields
+
+    static final String IOS_CLIENT_ID = "5";
+    static final String IOS_CLIENT_NAME = "IOS";
+    static final String IOS_CLIENT_VERSION = "20.10.4";
+    static final String IOS_DEVICE_MODEL = "iPhone16,2";
+    static final String IOS_OS_VERSION = "18.3.2.22D82";
+    static final String IOS_USER_AGENT_OS_VERSION = "18_3_2";
+
+    // Android VR client fields
+
+    static final String ANDROID_VR_CLIENT_ID = "28";
+    static final String ANDROID_VR_CLIENT_NAME = "ANDROID_VR";
+    static final String ANDROID_VR_CLIENT_VERSION = "1.65.10";
+    static final String ANDROID_VR_DEVICE_MAKE = "Oculus";
+    static final String ANDROID_VR_DEVICE_MODEL = "Quest 3";
+    static final String ANDROID_VR_OS_VERSION = "12L";
+    static final int ANDROID_VR_SDK_VERSION = 32;
+    static final String ANDROID_VR_USER_AGENT = "com.google.android.apps.youtube.vr.oculus/"
+            + ANDROID_VR_CLIENT_VERSION + " (Linux; U; Android " + ANDROID_VR_OS_VERSION
+            + "; eureka-user Build/SQ3A.220605.009.A1) gzip";
+
+    // Android client fields
+
+    static final String ANDROID_CLIENT_ID = "3";
+    static final String ANDROID_CLIENT_NAME = "ANDROID";
+    static final String ANDROID_CLIENT_VERSION = "20.10.38";
+    static final String ANDROID_OS_VERSION = "11";
+    static final int ANDROID_SDK_VERSION = 30;
+    static final String ANDROID_USER_AGENT = "com.google.android.youtube/"
+            + ANDROID_CLIENT_VERSION + " (Linux; U; Android " + ANDROID_OS_VERSION + ") gzip";
 }

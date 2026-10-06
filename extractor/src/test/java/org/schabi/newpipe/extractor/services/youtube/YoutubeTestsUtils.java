@@ -29,6 +29,8 @@ public final class YoutubeTestsUtils {
         YoutubeParsingHelper.resetClientVersion();
         YoutubeParsingHelper.setNumberGenerator(new Random(1));
         YoutubeJavaScriptPlayerManager.clearAllCaches();
+        YoutubeStreamHelper.clearVisitorDataCache();
+        YoutubeStreamHelper.clearClientHealth();
     }
 
     /**

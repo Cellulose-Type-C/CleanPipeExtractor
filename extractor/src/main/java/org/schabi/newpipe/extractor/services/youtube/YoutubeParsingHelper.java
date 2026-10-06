@@ -197,7 +197,7 @@ public final class YoutubeParsingHelper {
     private static final Set<String> YOUTUBE_URLS = Set.of("youtube.com", "www.youtube.com",
             "m.youtube.com", "music.youtube.com");
 
-    private static boolean consentAccepted = false;
+    private static volatile boolean consentAccepted = false;
 
     public static boolean isGoogleURL(final String url) {
         final String cachedUrl = extractCachedUrlIfNeeded(url);
@@ -559,7 +559,8 @@ public final class YoutubeParsingHelper {
     /**
      * Get the client version used by YouTube website on InnerTube requests.
      */
-    public static String getClientVersion() throws IOException, ExtractionException {
+    public static synchronized String getClientVersion()
+            throws IOException, ExtractionException {
         if (!isNullOrEmpty(clientVersion)) {
             return clientVersion;
         }
@@ -601,7 +602,7 @@ public final class YoutubeParsingHelper {
      * tests with mocks will fail, because the mock is missing.
      * </p>
      */
-    public static void resetClientVersion() {
+    public static synchronized void resetClientVersion() {
         clientVersion = null;
         clientVersionExtracted = false;
     }
