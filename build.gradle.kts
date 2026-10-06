@@ -14,12 +14,10 @@ allprojects {
 
     tasks.withType<JavaCompile> {
         options.encoding = Charsets.UTF_8.toString()
-    }
-
-    extensions.configure<JavaPluginExtension> {
-        toolchain {
-            languageVersion.set(JavaLanguageVersion.of(17))
-        }
+        // Compile with the JDK which runs Gradle (17 or newer) instead of requiring a Java 17
+        // toolchain, but only use what Java 17 offers and generate Java 17 class files, which is
+        // what Android's desugaring and the consumers of this library expect
+        options.release.set(17)
     }
 }
 
