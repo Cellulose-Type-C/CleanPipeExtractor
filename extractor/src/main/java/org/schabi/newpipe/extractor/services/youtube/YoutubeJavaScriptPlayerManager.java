@@ -1,19 +1,14 @@
 package org.schabi.newpipe.extractor.services.youtube;
 
-import static org.schabi.newpipe.extractor.utils.Utils.isNullOrEmpty;
-
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.utils.JavaScript;
 
 import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Objects;
+import java.time.Duration;
 
 /**
  * Manage the extraction and the usage of YouTube's player JavaScript needed data in the YouTube
- * service.
+ * service. It can be used from several threads.
  *
  * <p>
  * YouTube restrict streaming their media in multiple ways by requiring their HTML5 clients to use
@@ -29,28 +24,71 @@ import java.util.Objects;
  */
 public final class YoutubeJavaScriptPlayerManager {
 
-    @Nonnull
-    private static final Map<String, String> CACHED_THROTTLING_PARAMETERS = new HashMap<>();
+    /**
+     * How long the base JavaScript player is used before a newer one is looked for.
+     */
+    private static final Duration PLAYER_TIME_TO_LIVE = Duration.ofHours(6);
+    /**
+     * How long to wait before looking again for a newer player, after failing to fetch it.
+     */
+    private static final Duration PLAYER_REFRESH_RETRY_DELAY = Duration.ofMinutes(5);
+    /**
+     * How long a failure to extract something from the player is remembered.
+     */
+    private static final Duration EXTRACTION_FAILURE_TIME_TO_LIVE = Duration.ofMinutes(5);
 
-    private static String cachedJavaScriptPlayerCode;
-
-    @Nullable
-    private static Integer cachedSignatureTimestamp;
-    @Nullable
-    private static String cachedSignatureDeobfuscationFunction;
-    @Nullable
-    private static String cachedThrottlingDeobfuscationFunctionName;
-    @Nullable
-    private static String cachedThrottlingDeobfuscationFunction;
-
-    @Nullable
-    private static ParsingException throttlingDeobfFuncExtractionEx;
-    @Nullable
-    private static ParsingException sigDeobFuncExtractionEx;
-    @Nullable
-    private static ParsingException sigTimestampExtractionEx;
+    private static final YoutubeJavaScriptPlayerCache CACHE = new YoutubeJavaScriptPlayerCache(
+            YoutubeJavaScriptExtractor::extractJavaScriptPlayerCode,
+            new DefaultProcessor(),
+            PLAYER_TIME_TO_LIVE,
+            PLAYER_REFRESH_RETRY_DELAY,
+            EXTRACTION_FAILURE_TIME_TO_LIVE,
+            System::nanoTime);
 
     private YoutubeJavaScriptPlayerManager() {
+    }
+
+    /**
+     * Extracts the data from the real player code with the YouTube utilities.
+     */
+    private static final class DefaultProcessor implements YoutubeJavaScriptPlayerCache.Processor {
+        @Nonnull
+        @Override
+        public String extractSignatureTimestamp(@Nonnull final String playerCode)
+                throws ParsingException {
+            return YoutubeSignatureUtils.getSignatureTimestamp(playerCode);
+        }
+
+        @Nonnull
+        @Override
+        public String extractSignatureFunction(@Nonnull final String playerCode)
+                throws ParsingException {
+            return YoutubeSignatureUtils.getDeobfuscationCode(playerCode);
+        }
+
+        @Nonnull
+        @Override
+        public YoutubeJavaScriptPlayerCache.ThrottlingFunction extractThrottlingFunction(
+                @Nonnull final String playerCode) throws ParsingException {
+            final String name =
+                    YoutubeThrottlingParameterUtils.getDeobfuscationFunctionName(playerCode);
+            return new YoutubeJavaScriptPlayerCache.ThrottlingFunction(name,
+                    YoutubeThrottlingParameterUtils.getDeobfuscationFunction(playerCode, name));
+        }
+
+        @Override
+        public String runSignatureFunction(@Nonnull final String function,
+                                           @Nonnull final String obfuscatedSignature) {
+            return JavaScript.run(function, YoutubeSignatureUtils.DEOBFUSCATION_FUNCTION_NAME,
+                    obfuscatedSignature);
+        }
+
+        @Override
+        public String runThrottlingFunction(
+                @Nonnull final YoutubeJavaScriptPlayerCache.ThrottlingFunction function,
+                @Nonnull final String obfuscatedParameter) {
+            return JavaScript.run(function.code(), function.name(), obfuscatedParameter);
+        }
     }
 
     /**
@@ -66,8 +104,10 @@ public final class YoutubeJavaScriptPlayerManager {
      * </p>
      *
      * <p>
-     * The result of the extraction is cached until {@link #clearAllCaches()} is called, making
-     * subsequent calls faster.
+     * The result of the extraction is cached, making subsequent calls faster. The player is
+     * fetched again after a few hours, and a failed extraction is only remembered for a few
+     * minutes, see {@link YoutubeJavaScriptPlayerCache}. {@link #clearAllCaches()} drops
+     * everything at once.
      * </p>
      *
      * @param videoId the video ID used to get the JavaScript base player file (an empty one can be
@@ -80,36 +120,7 @@ public final class YoutubeJavaScriptPlayerManager {
     @Nonnull
     public static Integer getSignatureTimestamp(@Nonnull final String videoId)
             throws ParsingException {
-        // Return the cached result if it is present
-        if (cachedSignatureTimestamp != null) {
-            return cachedSignatureTimestamp;
-        }
-
-        // If the signature timestamp has been not extracted on a previous call, this mean that we
-        // will fail to extract it on next calls too if the player code has been not changed
-        // Throw again the corresponding stored exception in this case to improve performance
-        if (sigTimestampExtractionEx != null) {
-            throw sigTimestampExtractionEx;
-        }
-
-        extractJavaScriptCodeIfNeeded(videoId);
-
-        try {
-            cachedSignatureTimestamp = Integer.valueOf(
-                    YoutubeSignatureUtils.getSignatureTimestamp(cachedJavaScriptPlayerCode));
-        } catch (final ParsingException e) {
-            // Store the exception for future calls of this method, in order to improve performance
-            sigTimestampExtractionEx = e;
-            throw e;
-        } catch (final NumberFormatException e) {
-            sigTimestampExtractionEx =
-                    new ParsingException("Could not convert signature timestamp to a number", e);
-        } catch (final Exception e) {
-            sigTimestampExtractionEx = new ParsingException("Could not get signature timestamp", e);
-            throw e;
-        }
-
-        return cachedSignatureTimestamp;
+        return CACHE.getSignatureTimestamp(videoId);
     }
 
     /**
@@ -132,43 +143,7 @@ public final class YoutubeJavaScriptPlayerManager {
     public static String deobfuscateSignature(@Nonnull final String videoId,
                                               @Nonnull final String obfuscatedSignature)
             throws ParsingException {
-        // If the signature deobfuscation function has been not extracted on a previous call, this
-        // mean that we will fail to extract it on next calls too if the player code has been not
-        // changed
-        // Throw again the corresponding stored exception in this case to improve performance
-        if (sigDeobFuncExtractionEx != null) {
-            throw sigDeobFuncExtractionEx;
-        }
-
-        extractJavaScriptCodeIfNeeded(videoId);
-
-        if (cachedSignatureDeobfuscationFunction == null) {
-            try {
-                cachedSignatureDeobfuscationFunction = YoutubeSignatureUtils.getDeobfuscationCode(
-                        cachedJavaScriptPlayerCode);
-            } catch (final ParsingException e) {
-                // Store the exception for future calls of this method, in order to improve
-                // performance
-                sigDeobFuncExtractionEx = e;
-                throw e;
-            } catch (final Exception e) {
-                sigDeobFuncExtractionEx = new ParsingException(
-                        "Could not get signature parameter deobfuscation JavaScript function", e);
-                throw e;
-            }
-        }
-
-        try {
-            // Return an empty parameter in the case the function returns null
-            return Objects.requireNonNullElse(
-                    JavaScript.run(cachedSignatureDeobfuscationFunction,
-                            YoutubeSignatureUtils.DEOBFUSCATION_FUNCTION_NAME,
-                            obfuscatedSignature), "");
-        } catch (final Exception e) {
-            // This shouldn't happen as the function validity is checked when it is extracted
-            throw new ParsingException(
-                    "Could not run signature parameter deobfuscation JavaScript function", e);
-        }
+        return CACHE.deobfuscateSignature(videoId, obfuscatedSignature);
     }
 
     /**
@@ -188,7 +163,8 @@ public final class YoutubeJavaScriptPlayerManager {
      * As throttling parameters can be common between multiple streaming URLs of the same player
      * response, deobfuscated parameters are cached with their obfuscated variant, in order to
      * improve performance with multiple calls of this method having the same obfuscated throttling
-     * parameter.
+     * parameter. They are only valid for the player which produced them, so they are dropped when
+     * a newer player replaces it.
      * </p>
      *
      * <p>
@@ -209,77 +185,7 @@ public final class YoutubeJavaScriptPlayerManager {
     public static String getUrlWithThrottlingParameterDeobfuscated(
             @Nonnull final String videoId,
             @Nonnull final String streamingUrl) throws ParsingException {
-        final String obfuscatedThrottlingParameter =
-                YoutubeThrottlingParameterUtils.getThrottlingParameterFromStreamingUrl(
-                        streamingUrl);
-        // If the throttling parameter is not present, return the original streaming URL
-        if (obfuscatedThrottlingParameter == null) {
-            return streamingUrl;
-        }
-
-        // Do not use the containsKey method of the Map interface in order to avoid a double
-        // element search, and so to improve performance
-        final String cacheResult = CACHED_THROTTLING_PARAMETERS.get(
-                obfuscatedThrottlingParameter);
-        if (cacheResult != null) {
-            // If the throttling parameter function has been already ran on the throttling parameter
-            // of the current streaming URL, replace directly the obfuscated throttling parameter
-            // with the cached result in the streaming URL
-            return streamingUrl.replace(obfuscatedThrottlingParameter, cacheResult);
-        }
-
-        extractJavaScriptCodeIfNeeded(videoId);
-
-        // If the throttling parameter deobfuscation function has been not extracted on a previous
-        // call, this mean that we will fail to extract it on next calls too if the player code has
-        // been not changed
-        // Throw again the corresponding stored exception in this case to improve performance
-        if (throttlingDeobfFuncExtractionEx != null) {
-            throw throttlingDeobfFuncExtractionEx;
-        }
-
-        if (cachedThrottlingDeobfuscationFunction == null) {
-            try {
-                cachedThrottlingDeobfuscationFunctionName =
-                        YoutubeThrottlingParameterUtils.getDeobfuscationFunctionName(
-                                cachedJavaScriptPlayerCode);
-
-                cachedThrottlingDeobfuscationFunction =
-                        YoutubeThrottlingParameterUtils.getDeobfuscationFunction(
-                                cachedJavaScriptPlayerCode,
-                                cachedThrottlingDeobfuscationFunctionName);
-            } catch (final ParsingException e) {
-                // Store the exception for future calls of this method, in order to improve
-                // performance
-                throttlingDeobfFuncExtractionEx = e;
-                throw e;
-            } catch (final Exception e) {
-                throttlingDeobfFuncExtractionEx = new ParsingException(
-                        "Could not get throttling parameter deobfuscation JavaScript function", e);
-                throw e;
-            }
-        }
-
-        try {
-            final String deobfuscatedThrottlingParameter = JavaScript.run(
-                    cachedThrottlingDeobfuscationFunction,
-                    cachedThrottlingDeobfuscationFunctionName,
-                    obfuscatedThrottlingParameter);
-
-            if (isNullOrEmpty(deobfuscatedThrottlingParameter)) {
-                throw new IllegalStateException("Extracted n-parameter is empty");
-            }
-
-            CACHED_THROTTLING_PARAMETERS.put(
-                    obfuscatedThrottlingParameter, deobfuscatedThrottlingParameter);
-
-            return streamingUrl.replace(
-                    obfuscatedThrottlingParameter, deobfuscatedThrottlingParameter);
-        } catch (final Exception e) {
-            // This shouldn't happen as the function validity is checked when it is extracted
-            throw new ParsingException(
-                    "Could not run throttling parameter deobfuscation JavaScript function", e);
-        }
+        return CACHE.getUrlWithThrottlingParameterDeobfuscated(videoId, streamingUrl);
     }
 
     /**
@@ -288,14 +194,15 @@ public final class YoutubeJavaScriptPlayerManager {
      * @return the current cache size of throttling parameters
      */
     public static int getThrottlingParametersCacheSize() {
-        return CACHED_THROTTLING_PARAMETERS.size();
+        return CACHE.getThrottlingParametersCacheSize();
     }
 
     /**
      * Clear all caches.
      *
      * <p>
-     * This method will clear all cached JavaScript code and throttling parameters.
+     * This method will clear all cached JavaScript code, everything extracted from it and the
+     * remembered extraction failures.
      * </p>
      *
      * <p>
@@ -306,17 +213,7 @@ public final class YoutubeJavaScriptPlayerManager {
      * </p>
      */
     public static void clearAllCaches() {
-        cachedJavaScriptPlayerCode = null;
-        cachedSignatureDeobfuscationFunction = null;
-        cachedThrottlingDeobfuscationFunctionName = null;
-        cachedThrottlingDeobfuscationFunction = null;
-        cachedSignatureTimestamp = null;
-        clearThrottlingParametersCache();
-
-        // Clear cached extraction exceptions, if applicable
-        throttlingDeobfFuncExtractionEx = null;
-        sigDeobFuncExtractionEx = null;
-        sigTimestampExtractionEx = null;
+        CACHE.clearAll();
     }
 
     /**
@@ -333,22 +230,6 @@ public final class YoutubeJavaScriptPlayerManager {
      * </p>
      */
     public static void clearThrottlingParametersCache() {
-        CACHED_THROTTLING_PARAMETERS.clear();
-    }
-
-    /**
-     * Extract the JavaScript code if it isn't already cached.
-     *
-     * @param videoId the video ID used to get the JavaScript base player file (an empty one can be
-     *                passed, even it is not recommend in order to spoof better official YouTube
-     *                clients)
-     * @throws ParsingException if the extraction of the base JavaScript player file failed
-     */
-    private static void extractJavaScriptCodeIfNeeded(@Nonnull final String videoId)
-            throws ParsingException {
-        if (cachedJavaScriptPlayerCode == null) {
-            cachedJavaScriptPlayerCode = YoutubeJavaScriptExtractor.extractJavaScriptPlayerCode(
-                    videoId);
-        }
+        CACHE.clearThrottlingParametersCache();
     }
 }
