@@ -15,7 +15,7 @@ import java.util.function.Supplier;
  * Nothing is done, and nothing is built, unless the application sets a listener.
  * </p>
  */
-final class YoutubeDiagnostics {
+public final class YoutubeDiagnostics {
 
     @Nullable
     private static volatile Consumer<String> listener;
@@ -28,9 +28,11 @@ final class YoutubeDiagnostics {
     }
 
     /**
+     * Says something, which is for the extractor and not for applications.
+     *
      * @param message builds the line, which is only done if someone is listening
      */
-    static void log(@Nonnull final Supplier<String> message) {
+    public static void log(@Nonnull final Supplier<String> message) {
         final Consumer<String> current = listener;
         if (current == null) {
             return;

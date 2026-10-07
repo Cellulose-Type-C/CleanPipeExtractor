@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
@@ -48,6 +49,17 @@ final class YoutubeAuth {
 
     private static final long REJECTION_NOTIFICATION_INTERVAL_NANOS = 30_000_000_000L;
 
+    /**
+     * The only requests of the website which are made as the account. The others, such as the
+     * comments, the channels and the playlists, do not need it, and a signed in user gets
+     * answers which are laid out differently, so they stay anonymous and work as they do for
+     * everybody.
+     */
+    private static final Set<String> ENDPOINTS_OF_THE_ACCOUNT = Set.of(
+            // The results of some searches are only shown to signed in users
+            "search",
+            "account/account_menu");
+
     @Nullable
     private static volatile YoutubeAuthProvider provider;
     private static volatile LongSupplier nanoClock = System::nanoTime;
@@ -57,6 +69,14 @@ final class YoutubeAuth {
     private static volatile boolean rejectionEverNotified;
 
     private YoutubeAuth() {
+    }
+
+    /**
+     * @param endpoint the endpoint of the InnerTube API of the website, such as {@code search}
+     * @return whether a request to it is made as the signed in user
+     */
+    static boolean sendsAccountTo(@Nonnull final String endpoint) {
+        return ENDPOINTS_OF_THE_ACCOUNT.contains(endpoint);
     }
 
     static void setProvider(@Nullable final YoutubeAuthProvider newProvider) {

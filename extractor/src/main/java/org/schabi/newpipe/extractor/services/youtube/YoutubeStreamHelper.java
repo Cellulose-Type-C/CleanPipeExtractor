@@ -353,7 +353,7 @@ public final class YoutubeStreamHelper {
         accountHeaders.put("X-Goog-Visitor-Id", List.of(visitorData));
 
         final JsonBuilder<JsonObject> builder = prepareJsonBuilder(localization, contentCountry,
-                info, client.getEmbedUrl());
+                info, client.getEmbedUrl(), true);
         addVideoIdCpnAndOkChecks(builder, videoId, cpn);
 
         builder.object("playbackContext")

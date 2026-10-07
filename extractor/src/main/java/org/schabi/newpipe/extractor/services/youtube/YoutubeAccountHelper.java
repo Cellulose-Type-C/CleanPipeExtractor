@@ -37,7 +37,7 @@ final class YoutubeAccountHelper {
         }
 
         final byte[] body = JsonWriter.string(
-                        prepareDesktopJsonBuilder(localization, contentCountry).done())
+                        prepareDesktopJsonBuilder(localization, contentCountry, true).done())
                 .getBytes(StandardCharsets.UTF_8);
         final JsonObject response = getJsonPostResponse("account/account_menu", body,
                 localization);

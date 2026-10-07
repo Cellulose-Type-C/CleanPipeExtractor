@@ -273,27 +273,47 @@ class YoutubeAuthTest {
 
     // Brand account in the request
 
-    private static String contextOf(final String clientName) throws Exception {
+    private static String contextOf(final String clientName, final boolean withAccount)
+            throws Exception {
         final InnertubeClientRequestInfo info = clientName.equals("WEB")
                 ? InnertubeClientRequestInfo.ofWebClient()
                 : YoutubePlayerClient.IOS.createRequestInfo();
         final JsonObject body = JsonParser.object().from(com.grack.nanojson.JsonWriter.string(
                 YoutubeParsingHelper.prepareJsonBuilder(Localization.DEFAULT,
-                        ContentCountry.DEFAULT, info, null).done()));
+                        ContentCountry.DEFAULT, info, null, withAccount).done()));
         return body.getObject("context").getObject("user").getString("onBehalfOfUser");
     }
 
     @Test
-    void brandAccountIsInTheContextOfTheWebClientOnly() throws Exception {
+    void brandAccountIsInTheContextOfARequestMadeAsTheAccount() throws Exception {
         provider.onBehalfOfUser = "1234567890";
 
-        assertEquals("1234567890", contextOf("WEB"));
-        assertNull(contextOf("IOS"));
+        assertEquals("1234567890", contextOf("WEB", true));
+    }
+
+    @Test
+    void brandAccountIsNeverInTheContextOfAnotherRequest() throws Exception {
+        provider.onBehalfOfUser = "1234567890";
+
+        assertNull(contextOf("WEB", false));
+        assertNull(contextOf("IOS", false));
+        assertNull(YoutubeParsingHelper.prepareDesktopJsonBuilder(Localization.DEFAULT,
+                ContentCountry.DEFAULT).done().getObject("context").getObject("user")
+                .getString("onBehalfOfUser"));
+    }
+
+    @Test
+    void brandAccountIsInTheDesktopContextOfARequestMadeAsTheAccount() throws Exception {
+        provider.onBehalfOfUser = "1234567890";
+
+        assertEquals("1234567890", YoutubeParsingHelper.prepareDesktopJsonBuilder(
+                        Localization.DEFAULT, ContentCountry.DEFAULT, true).done()
+                .getObject("context").getObject("user").getString("onBehalfOfUser"));
     }
 
     @Test
     void googleAccountHasNoOnBehalfOfUser() throws Exception {
-        assertNull(contextOf("WEB"));
+        assertNull(contextOf("WEB", true));
     }
 
     @Test
@@ -301,7 +321,17 @@ class YoutubeAuthTest {
         provider.onBehalfOfUser = "1234567890";
         provider.cookies = Map.of();
 
-        assertNull(contextOf("WEB"));
+        assertNull(contextOf("WEB", true));
+    }
+
+    @Test
+    void onlySomeEndpointsAreRequestedAsTheAccount() {
+        assertTrue(YoutubeAuth.sendsAccountTo("search"));
+        assertTrue(YoutubeAuth.sendsAccountTo("account/account_menu"));
+        for (final String other : List.of("next", "browse", "player", "guide", "visitor_id",
+                "get_transcript", "reel/reel_item_watch", "music/get_search_suggestions", "")) {
+            assertFalse(YoutubeAuth.sendsAccountTo(other), other);
+        }
     }
 
     // A session which YouTube does not accept

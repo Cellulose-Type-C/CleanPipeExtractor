@@ -23,6 +23,7 @@ import org.schabi.newpipe.extractor.MultiInfoItemsCollector;
 import org.schabi.newpipe.extractor.Page;
 import org.schabi.newpipe.extractor.StreamingService;
 import org.schabi.newpipe.extractor.downloader.Downloader;
+import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
@@ -30,6 +31,7 @@ import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler;
 import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.localization.TimeAgoParser;
 import org.schabi.newpipe.extractor.search.SearchExtractor;
+import org.schabi.newpipe.extractor.services.youtube.YoutubeDiagnostics;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeMetaInfoHelper;
 import org.schabi.newpipe.extractor.utils.JsonUtils;
 
@@ -95,7 +97,7 @@ public class YoutubeSearchExtractor extends SearchExtractor {
         final String params = getSearchParameter(searchType);
 
         final JsonBuilder<JsonObject> jsonBody = prepareDesktopJsonBuilder(localization,
-                getExtractorContentCountry())
+                getExtractorContentCountry(), true)
                 .value("query", query);
         if (!isNullOrEmpty(params)) {
             jsonBody.value("params", params);
@@ -106,6 +108,9 @@ public class YoutubeSearchExtractor extends SearchExtractor {
         initialData = getJsonPostResponse("search", body, localization);
 
         if (isHiddenBehindAgeConfirmation(initialData)) {
+            YoutubeDiagnostics.log(() -> "The search is hidden behind the age confirmation, and "
+                    + (ServiceList.YouTube.isSignedIn() ? "somebody is signed in"
+                    : "nobody is signed in"));
             throw new AgeRestrictedContentException("These results are age-restricted, and "
                     + "YouTube only shows them to users who are signed in");
         }
@@ -233,7 +238,7 @@ public class YoutubeSearchExtractor extends SearchExtractor {
 
         // @formatter:off
         final byte[] json = JsonWriter.string(prepareDesktopJsonBuilder(localization,
-                getExtractorContentCountry())
+                getExtractorContentCountry(), true)
                 .value("continuation", page.getId())
                 .done())
                 .getBytes(StandardCharsets.UTF_8);

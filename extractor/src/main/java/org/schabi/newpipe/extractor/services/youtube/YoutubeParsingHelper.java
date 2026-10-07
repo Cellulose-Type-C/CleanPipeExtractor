@@ -23,9 +23,7 @@ package org.schabi.newpipe.extractor.services.youtube;
 import static org.schabi.newpipe.extractor.NewPipe.getDownloader;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.DESKTOP_CLIENT_PLATFORM;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_CLIENT_ID;
-import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.TV_CLIENT_NAME;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_CLIENT_NAME;
-import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_EMBEDDED_CLIENT_NAME;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_HARDCODED_CLIENT_VERSION;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_REMIX_CLIENT_ID;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_REMIX_CLIENT_NAME;
@@ -1010,23 +1008,25 @@ public final class YoutubeParsingHelper {
         return responseBody;
     }
 
-    @Nonnull
-    private static JsonObject checkSessionIsAccepted(@Nonnull final JsonObject response) {
-        YoutubeAuth.checkSessionIsAccepted(response);
-        return response;
-    }
-
     public static JsonObject getJsonPostResponse(@Nonnull final String endpoint,
                                                  final byte[] body,
                                                  @Nonnull final Localization localization)
             throws IOException, ExtractionException {
-        final var headers = getYouTubeHeaders();
+        final boolean withAccount = YoutubeAuth.sendsAccountTo(endpoint);
+        final var headers = withAccount
+                ? YoutubeAuth.addAccount(getYouTubeHeaders(), YoutubeAuth.YOUTUBE_ORIGIN)
+                : getYouTubeHeaders();
 
         final String url = YOUTUBEI_V1_URL + endpoint + "?" + DISABLE_PRETTY_PRINT_PARAMETER;
-        return checkSessionIsAccepted(YoutubeRetry.withRetry(() ->
+        final JsonObject response = YoutubeRetry.withRetry(() ->
                 JsonUtils.toJsonObject(getValidJsonResponseBody(
                         YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
-                                url, headers, body, localization))))));
+                                url, headers, body, localization)))));
+        if (withAccount) {
+            // Only an answer to a request of the account says whether the session is accepted
+            YoutubeAuth.checkSessionIsAccepted(response);
+        }
+        return response;
     }
 
     public static JsonObject getJsonPostResponse(@Nonnull final String endpoint,
@@ -1034,7 +1034,10 @@ public final class YoutubeParsingHelper {
                                                  final byte[] body,
                                                  @Nonnull final Localization localization)
             throws IOException, ExtractionException {
-        final var headers = getYouTubeHeaders();
+        final boolean withAccount = YoutubeAuth.sendsAccountTo(endpoint);
+        final var headers = withAccount
+                ? YoutubeAuth.addAccount(getYouTubeHeaders(), YoutubeAuth.YOUTUBE_ORIGIN)
+                : getYouTubeHeaders();
 
         final String queryParametersString;
         if (queryParameters.isEmpty()) {
@@ -1045,18 +1048,35 @@ public final class YoutubeParsingHelper {
         }
 
         final String url = YOUTUBEI_V1_URL + endpoint + queryParametersString;
-        return checkSessionIsAccepted(YoutubeRetry.withRetry(() ->
+        final JsonObject response = YoutubeRetry.withRetry(() ->
                 JsonUtils.toJsonObject(getValidJsonResponseBody(
                         YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
-                                url, headers, body, localization))))));
+                                url, headers, body, localization)))));
+        if (withAccount) {
+            YoutubeAuth.checkSessionIsAccepted(response);
+        }
+        return response;
     }
 
     @Nonnull
     public static JsonBuilder<JsonObject> prepareDesktopJsonBuilder(
             @Nonnull final Localization localization,
             @Nonnull final ContentCountry contentCountry) throws IOException, ExtractionException {
+        return prepareDesktopJsonBuilder(localization, contentCountry, false);
+    }
+
+    /**
+     * @param withAccount whether the request is made as the signed in user, in which case a brand
+     *                    account is selected in the context. The headers have to have the account
+     *                    too, which is the job of the caller.
+     */
+    @Nonnull
+    public static JsonBuilder<JsonObject> prepareDesktopJsonBuilder(
+            @Nonnull final Localization localization,
+            @Nonnull final ContentCountry contentCountry,
+            final boolean withAccount) throws IOException, ExtractionException {
         // @formatter:off
-        return JsonObject.builder()
+        final JsonBuilder<JsonObject> builder = JsonObject.builder()
                 .object("context")
                     .object("client")
                         .value("hl", localization.getLocalizationCode())
@@ -1075,10 +1095,16 @@ public final class YoutubeParsingHelper {
                     .object("user")
                         // TODO: provide a way to enable restricted mode with:
                         //  .value("enableSafetyMode", boolean)
-                        .value("lockedSafetyMode", false)
-                    .end()
-                .end();
+                        .value("lockedSafetyMode", false);
         // @formatter:on
+
+        if (withAccount) {
+            final String onBehalfOfUser = YoutubeAuth.getOnBehalfOfUser();
+            if (onBehalfOfUser != null) {
+                builder.value("onBehalfOfUser", onBehalfOfUser);
+            }
+        }
+        return builder.end().end();
     }
 
     /**
@@ -1100,26 +1126,30 @@ public final class YoutubeParsingHelper {
     }
 
     /**
-     * Returns a {@link Map} containing the required YouTube Music headers, with the account of
-     * the {@link YoutubeAuthProvider} if there is one.
+     * Returns a {@link Map} containing the required YouTube Music headers.
      */
     @Nonnull
     public static Map<String, List<String>> getYoutubeMusicHeaders() {
         final var headers = new HashMap<>(getOriginReferrerHeaders(YOUTUBE_MUSIC_URL));
         headers.putAll(getClientHeaders(WEB_REMIX_CLIENT_ID, youtubeMusicClientVersion));
-        return YoutubeAuth.addAccount(headers, YoutubeAuth.YOUTUBE_MUSIC_ORIGIN);
+        return headers;
     }
 
     /**
      * Returns a {@link Map} containing the required YouTube headers, including the
-     * <code>CONSENT</code> cookie to prevent redirects to <code>consent.youtube.com</code>, and
-     * the account of the {@link YoutubeAuthProvider} if there is one.
+     * <code>CONSENT</code> cookie to prevent redirects to <code>consent.youtube.com</code>.
+     *
+     * <p>
+     * They are anonymous: the account of the {@link YoutubeAuthProvider} is only sent to the
+     * requests which need it, see {@link YoutubeAuth#sendsAccountTo(String)}, as the responses
+     * of a signed in user are laid out differently.
+     * </p>
      */
     public static Map<String, List<String>> getYouTubeHeaders()
             throws ExtractionException, IOException {
         final var headers = getClientInfoHeaders();
         headers.put("Cookie", List.of(generateConsentCookie()));
-        return YoutubeAuth.addAccount(headers, YoutubeAuth.YOUTUBE_ORIGIN);
+        return headers;
     }
 
     /**
@@ -1454,6 +1484,21 @@ public final class YoutubeParsingHelper {
             @Nonnull final ContentCountry contentCountry,
             @Nonnull final InnertubeClientRequestInfo innertubeClientRequestInfo,
             @Nullable final String embedUrl) {
+        return prepareJsonBuilder(localization, contentCountry, innertubeClientRequestInfo,
+                embedUrl, false);
+    }
+
+    /**
+     * @param withAccount whether the request is made as the signed in user, in which case a brand
+     *                    account is selected in the context
+     */
+    @Nonnull
+    static JsonBuilder<JsonObject> prepareJsonBuilder(
+            @Nonnull final Localization localization,
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final InnertubeClientRequestInfo innertubeClientRequestInfo,
+            @Nullable final String embedUrl,
+            final boolean withAccount) {
         final JsonBuilder<JsonObject> builder = JsonObject.builder()
                 .object("context")
                 .object("client")
@@ -1514,12 +1559,8 @@ public final class YoutubeParsingHelper {
                 //  .value("enableSafetyMode", boolean)
                 .value("lockedSafetyMode", false);
 
-        // Only the website and the clients which take an account have one, and the mobile clients
-        // never get one
-        final String clientName = innertubeClientRequestInfo.clientInfo.clientName;
-        if (WEB_CLIENT_NAME.equals(clientName) || WEB_REMIX_CLIENT_NAME.equals(clientName)
-                || WEB_EMBEDDED_CLIENT_NAME.equals(clientName)
-                || TV_CLIENT_NAME.equals(clientName)) {
+        // Only the requests which are made as the account, which the mobile clients never are
+        if (withAccount) {
             final String onBehalfOfUser = YoutubeAuth.getOnBehalfOfUser();
             if (onBehalfOfUser != null) {
                 builder.value("onBehalfOfUser", onBehalfOfUser);

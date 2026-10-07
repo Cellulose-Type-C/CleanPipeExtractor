@@ -197,18 +197,50 @@ class YoutubeAuthRequestTest {
     }
 
     @Test
-    void webMetadataRequestCarriesTheAccountAndTheBrandAccount() throws Exception {
+    void searchContinuationAndAccountMenuCarryTheAccount() throws Exception {
+        YoutubeParsingHelper.getJsonPostResponse("search",
+                List.of("key=value"), "{}".getBytes(StandardCharsets.UTF_8), Localization.DEFAULT);
+        youtube.accountMenu = "{\"responseContext\":{\"mainAppWebResponseContext\":"
+                + "{\"loggedOut\":false,\"trackingParam\":\"xxxxxxxxxxxxxxxxxxxx\"}}}";
+        new YoutubeService(0).getAccountInfo();
+
+        assertTrue(youtube.sentTo("/youtubei/v1/search").get(0).hasAccount());
+        assertTrue(youtube.sentTo("/account/account_menu").get(0).hasAccount());
+    }
+
+    @Test
+    void everythingElseStaysAnonymous() throws Exception {
         account.onBehalfOfUser = "1234567890";
 
+        // The comments, the channels, the playlists and the related videos
+        for (final String endpoint : List.of("next", "browse", "guide", "get_transcript")) {
+            YoutubeParsingHelper.getJsonPostResponse(endpoint,
+                    "{}".getBytes(StandardCharsets.UTF_8), Localization.DEFAULT);
+            YoutubeParsingHelper.getJsonPostResponse(endpoint, List.of("key=value"),
+                    "{}".getBytes(StandardCharsets.UTF_8), Localization.DEFAULT);
+        }
         YoutubeStreamHelper.getWebMetadataPlayerResponse(Localization.DEFAULT,
                 ContentCountry.DEFAULT, VIDEO_ID);
 
-        final Sent sent = youtube.sentTo("/youtubei/v1/player").get(0);
-        assertTrue(sent.hasAccount());
-        assertEquals(List.of("1234567890"), sent.headers().get("X-Goog-PageId"));
-        final JsonObject context = JsonParser.object().from(sent.body()).getObject("context");
-        assertEquals("1234567890", context.getObject("user").getString("onBehalfOfUser"));
-        assertEquals("WEB", context.getObject("client").getString("clientName"));
+        for (final Sent sent : youtube.sent) {
+            assertFalse(sent.hasAccount(), sent.url());
+            assertFalse(sent.headers().containsKey("X-Goog-PageId"), sent.url());
+            assertFalse(sent.body().contains("onBehalfOfUser"), sent.url());
+        }
+        assertFalse(youtube.sentTo("/youtubei/v1/next").isEmpty());
+        assertFalse(youtube.sentTo("/youtubei/v1/browse").isEmpty());
+    }
+
+    @Test
+    void anonymousRequestsNeverReportASessionWhichYouTubeRefuses() throws Exception {
+        // Anonymous requests are answered as such, which says nothing about the session
+        youtube.search = "{\"responseContext\":{\"mainAppWebResponseContext\":"
+                + "{\"loggedOut\":true,\"trackingParam\":\"xxxxxxxxxxxxxxxxxxxx\"}}}";
+
+        YoutubeParsingHelper.getJsonPostResponse("next", "{}".getBytes(StandardCharsets.UTF_8),
+                Localization.DEFAULT);
+
+        assertEquals(0, account.rejections.get());
     }
 
     // Requests which must never carry it
