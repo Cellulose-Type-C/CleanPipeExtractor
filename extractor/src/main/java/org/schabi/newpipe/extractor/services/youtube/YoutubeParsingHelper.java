@@ -23,7 +23,9 @@ package org.schabi.newpipe.extractor.services.youtube;
 import static org.schabi.newpipe.extractor.NewPipe.getDownloader;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.DESKTOP_CLIENT_PLATFORM;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_CLIENT_ID;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.TV_CLIENT_NAME;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_CLIENT_NAME;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_EMBEDDED_CLIENT_NAME;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_HARDCODED_CLIENT_VERSION;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_REMIX_CLIENT_ID;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_REMIX_CLIENT_NAME;
@@ -1462,6 +1464,10 @@ public final class YoutubeParsingHelper {
             builder.value("clientScreen", innertubeClientRequestInfo.clientInfo.clientScreen);
         }
 
+        if (innertubeClientRequestInfo.clientInfo.userAgent != null) {
+            builder.value("userAgent", innertubeClientRequestInfo.clientInfo.userAgent);
+        }
+
         if (innertubeClientRequestInfo.deviceInfo.platform != null) {
             builder.value("platform", innertubeClientRequestInfo.deviceInfo.platform);
         }
@@ -1508,9 +1514,12 @@ public final class YoutubeParsingHelper {
                 //  .value("enableSafetyMode", boolean)
                 .value("lockedSafetyMode", false);
 
-        // Only the website has accounts, and the mobile clients never get one
+        // Only the website and the clients which take an account have one, and the mobile clients
+        // never get one
         final String clientName = innertubeClientRequestInfo.clientInfo.clientName;
-        if (WEB_CLIENT_NAME.equals(clientName) || WEB_REMIX_CLIENT_NAME.equals(clientName)) {
+        if (WEB_CLIENT_NAME.equals(clientName) || WEB_REMIX_CLIENT_NAME.equals(clientName)
+                || WEB_EMBEDDED_CLIENT_NAME.equals(clientName)
+                || TV_CLIENT_NAME.equals(clientName)) {
             final String onBehalfOfUser = YoutubeAuth.getOnBehalfOfUser();
             if (onBehalfOfUser != null) {
                 builder.value("onBehalfOfUser", onBehalfOfUser);

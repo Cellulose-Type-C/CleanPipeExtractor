@@ -353,6 +353,27 @@ class YoutubeAuthRequestTest {
     }
 
     @Test
+    void ageRestrictedVideoOfASignedInUserWithAnEngineSaysTheAccountCanNotPlayIt() {
+        YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(program -> {
+            throw new IllegalStateException("not needed, the account clients are not served");
+        });
+        // The account clients get the age restriction too
+        youtube.playerAnswer = "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\","
+                + "\"reason\":\"Sign in to confirm your age\"},\"videoDetails\":{}}";
+        try {
+            final Exception signedIn = assertThrows(AgeRestrictedContentException.class,
+                    () -> ServiceList.YouTube
+                            .getStreamExtractor("https://www.youtube.com/watch?v=" + VIDEO_ID)
+                            .fetchPage());
+
+            assertTrue(signedIn.getMessage().contains("with this account"),
+                    signedIn.getMessage());
+        } finally {
+            YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(null);
+        }
+    }
+
+    @Test
     void ageRestrictedVideoDoesNotTellToSignInWhenSignedIn() {
         answerWithAnAgeRestriction();
 
@@ -363,6 +384,7 @@ class YoutubeAuthRequestTest {
                         .fetchPage());
 
         assertFalse(signedIn.getMessage().contains("anonymously"), signedIn.getMessage());
-        assertTrue(signedIn.getMessage().contains("even when signed in"), signedIn.getMessage());
+        // The reason is that the app has no JavaScript engine, which is not in this test
+        assertTrue(signedIn.getMessage().contains("JavaScript engine"), signedIn.getMessage());
     }
 }

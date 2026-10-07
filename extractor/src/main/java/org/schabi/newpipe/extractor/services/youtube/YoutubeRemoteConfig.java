@@ -41,6 +41,7 @@ import java.util.regex.Pattern;
  *   "revision": 7,
  *   "player": {
  *     "chain": ["VISIONOS", "IOS", "ANDROID_VR", "ANDROID"],
+ *     "accountChain": ["WEB_EMBEDDED_PLAYER", "TVHTML5"],
  *     "clients": {
  *       "IOS": {
  *         "clientVersion": "20.10.4",
@@ -64,6 +65,9 @@ import java.util.regex.Pattern;
  *     in which they are tried. Clients which it does not list are not used at all, which is how a
  *     client which YouTube broke is switched off. Names which are not known are ignored, but there
  *     must be at least one which is.</li>
+ *     <li>{@code player.accountChain} is the same for the clients which take an account, which
+ *     are asked for a signed in user after the others refused the video. It can be empty, to not
+ *     use them at all.</li>
  *     <li>{@code player.clients} replaces what is sent for a client. A {@code userAgent} is used
  *     as it is, otherwise it is built from the other values like the official app does.</li>
  * </ul>
@@ -89,22 +93,26 @@ public final class YoutubeRemoteConfig {
     private static final int MAX_ANDROID_SDK_VERSION = 100;
 
     private static final YoutubeRemoteConfig NONE =
-            new YoutubeRemoteConfig(-1, null, new EnumMap<>(YoutubePlayerClient.class));
+            new YoutubeRemoteConfig(-1, null, null, new EnumMap<>(YoutubePlayerClient.class));
 
     private static final AtomicReference<YoutubeRemoteConfig> CURRENT = new AtomicReference<>(NONE);
 
     private final int revision;
     @Nullable
     private final List<YoutubePlayerClient> chain;
+    @Nullable
+    private final List<YoutubePlayerClient> accountChain;
     @Nonnull
     private final Map<YoutubePlayerClient, YoutubeClientProfile.Override> clients;
 
     private YoutubeRemoteConfig(final int revision,
                                 @Nullable final List<YoutubePlayerClient> chain,
+                                @Nullable final List<YoutubePlayerClient> accountChain,
                                 @Nonnull final Map<YoutubePlayerClient,
                                         YoutubeClientProfile.Override> clients) {
         this.revision = revision;
         this.chain = chain;
+        this.accountChain = accountChain;
         this.clients = clients;
     }
 
@@ -190,37 +198,50 @@ public final class YoutubeRemoteConfig {
 
         final JsonObject player = readObject(root, "player", "");
         if (player == null) {
-            return new YoutubeRemoteConfig(revision, null,
+            return new YoutubeRemoteConfig(revision, null, null,
                     new EnumMap<>(YoutubePlayerClient.class));
         }
-        return new YoutubeRemoteConfig(revision, readChain(player),
+        return new YoutubeRemoteConfig(revision,
+                readChain(player, "chain", false),
+                readChain(player, "accountChain", true),
                 readClients(readObject(player, "clients", "player")));
     }
 
+    /**
+     * Reads a list of the names of clients.
+     *
+     * @param account whether the list is of the clients which take an account, which are not
+     *                the same as the ones which do not, and can be empty to switch them off
+     */
     @Nullable
-    private static List<YoutubePlayerClient> readChain(@Nonnull final JsonObject player)
+    private static List<YoutubePlayerClient> readChain(@Nonnull final JsonObject player,
+                                                       @Nonnull final String key,
+                                                       final boolean account)
             throws ParsingException {
-        final Object value = player.get("chain");
+        final Object value = player.get(key);
         if (value == null) {
             return null;
         }
         if (!(value instanceof List<?> names)) {
-            throw new ParsingException("player.chain is not a list");
+            throw new ParsingException("player." + key + " is not a list");
         }
 
         final List<YoutubePlayerClient> chain = new ArrayList<>();
         for (final Object name : names) {
             if (!(name instanceof String)) {
-                throw new ParsingException("player.chain has an entry which is not a name");
+                throw new ParsingException("player." + key + " has an entry which is not a name");
             }
             for (final YoutubePlayerClient client : YoutubePlayerClient.values()) {
-                if (client.getClientName().equals(name) && !chain.contains(client)) {
+                if (client.getClientName().equals(name) && client.requiresAccount() == account
+                        && !chain.contains(client)) {
                     chain.add(client);
                 }
             }
         }
-        if (chain.isEmpty()) {
-            throw new ParsingException("player.chain has no client which is known");
+        // Without any client of the first kind nothing could be played, whereas the others are
+        // only an addition, which can be switched off
+        if (chain.isEmpty() && !account) {
+            throw new ParsingException("player." + key + " has no client which is known");
         }
         return List.copyOf(chain);
     }
@@ -340,6 +361,15 @@ public final class YoutubeRemoteConfig {
     @Nonnull
     Optional<List<YoutubePlayerClient>> getChain() {
         return Optional.ofNullable(chain);
+    }
+
+    /**
+     * @return the clients which take an account to use, in order, or empty to use the built-in
+     * ones. A document with an empty list switches them off.
+     */
+    @Nonnull
+    Optional<List<YoutubePlayerClient>> getAccountChain() {
+        return Optional.ofNullable(accountChain);
     }
 
     /**

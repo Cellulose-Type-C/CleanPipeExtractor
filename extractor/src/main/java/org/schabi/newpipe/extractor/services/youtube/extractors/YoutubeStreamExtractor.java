@@ -871,10 +871,13 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         if (result.failure() != null) {
             if (result.failure() instanceof AgeRestrictedContentException
                     && ServiceList.YouTube.isSignedIn()) {
-                // Signing in does not help yet, as the clients which take an account need a player
-                // which the extractor does not have, so do not tell to sign in
-                throw new AgeRestrictedContentException("This age-restricted video can't be "
-                        + "played yet, even when signed in", result.failure());
+                // Do not tell to sign in, the user is
+                throw new AgeRestrictedContentException(
+                        YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable()
+                                ? "This age-restricted video can't be played with this account"
+                                : "This age-restricted video can't be played: it needs a "
+                                + "JavaScript engine, which this app has not set up",
+                        result.failure());
             }
             throw result.failure();
         }
@@ -1199,6 +1202,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         }
 
         return streamingData.getArray(streamingDataKey).streamAsJsonObjects()
+                .filter(formatData -> formatData.getArray("drmFamilies").isEmpty())
                 .map(formatData -> {
                     try {
                         final ItagItem itagItem = ItagItem.getItag(formatData.getInt("itag"));

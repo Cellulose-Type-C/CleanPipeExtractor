@@ -1,5 +1,6 @@
 package org.schabi.newpipe.extractor.services.youtube;
 
+import com.grack.nanojson.JsonArray;
 import com.grack.nanojson.JsonBuilder;
 import com.grack.nanojson.JsonObject;
 import com.grack.nanojson.JsonWriter;
@@ -24,6 +25,7 @@ import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -39,6 +41,7 @@ import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.VIDEO_ID;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.YOUTUBEI_V1_GAPIS_URL;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.YOUTUBEI_V1_URL;
+import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.generateConsentCookie;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.generateContentPlaybackNonce;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.generateTParameter;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getClientVersion;
@@ -229,8 +232,136 @@ public final class YoutubeStreamHelper {
                                                  @Nonnull final Localization localization,
                                                  @Nonnull final String videoId)
             throws IOException, ExtractionException {
-        return getPlayerResponse(YoutubePlayerClient.getChain(), CLIENT_HEALTH, contentCountry,
-                localization, videoId);
+        final PlayerResult result = getPlayerResponse(YoutubePlayerClient.getChain(),
+                CLIENT_HEALTH, contentCountry, localization, videoId);
+        if (result.failure() == null || !canAnAccountHelp(result)) {
+            return result;
+        }
+
+        // The clients which take an account are only asked once the others refused the video
+        final PlayerResult withAccount = getAccountPlayerResponse(
+                YoutubePlayerClient.getAccountChain(), contentCountry, localization, videoId);
+        // If none of them can either, the refusal of the first chain says more
+        return withAccount != null ? withAccount : result;
+    }
+
+    /**
+     * Tells whether the account of a signed in user can make a difference to a refusal, which
+     * needs a user who is signed in and a way to solve the challenges of the clients which take
+     * an account.
+     */
+    private static boolean canAnAccountHelp(@Nonnull final PlayerResult refused) {
+        if (!YoutubeAuth.isSignedIn()
+                || !YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable()
+                || YoutubePlayerClient.getAccountChain().isEmpty()) {
+            return false;
+        }
+
+        final ExtractionException failure = refused.failure();
+        return failure instanceof AgeRestrictedContentException
+                || failure instanceof SignInConfirmNotBotException
+                || failure instanceof PrivateContentException
+                // Members only, which an account may be a member for
+                || failure instanceof PaidContentException
+                || "LOGIN_REQUIRED".equalsIgnoreCase(refused.playerResponse()
+                .getObject(PLAYABILITY_STATUS).getString("status"));
+    }
+
+    /**
+     * Gets the {@code player} response of a video from the clients which take an account, trying
+     * them in order until one returns streams which can be used, and solves the challenges of its
+     * streams.
+     *
+     * @return the response, or {@code null} if none of the clients could be used
+     */
+    @Nullable
+    static PlayerResult getAccountPlayerResponse(@Nonnull final List<YoutubePlayerClient> clients,
+                                                 @Nonnull final ContentCountry contentCountry,
+                                                 @Nonnull final Localization localization,
+                                                 @Nonnull final String videoId)
+            throws IOException, ExtractionException {
+        for (final YoutubePlayerClient client : clients) {
+            final String cpn = generateContentPlaybackNonce();
+            final JsonObject response = requestAccountPlayerResponse(client, contentCountry,
+                    localization, videoId, cpn);
+
+            if (findFailure(client, response, videoId) != null) {
+                continue;
+            }
+
+            try {
+                // The challenges of all the streams at once, as it takes long to make the player
+                // ready for the first, and the streams are not usable without them
+                YoutubeJavaScriptPlayerManager.prepareStreamingData(videoId,
+                        response.getObject(STREAMING_DATA));
+            } catch (final ParsingException e) {
+                continue;
+            }
+
+            if (!client.areMuxedFormatsUsable()) {
+                response.getObject(STREAMING_DATA).remove(FORMATS);
+            }
+            return new PlayerResult(client, response, cpn, null);
+        }
+        return null;
+    }
+
+    /**
+     * Requests the {@code player} response of a client which takes an account, the way the
+     * website does: from the website, with the cookies and the proof of the account, and the
+     * signature timestamp of the JavaScript player which tells how its streams are scrambled.
+     */
+    @Nonnull
+    private static JsonObject requestAccountPlayerResponse(
+            @Nonnull final YoutubePlayerClient client,
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final Localization localization,
+            @Nonnull final String videoId,
+            @Nonnull final String cpn) throws IOException, ExtractionException {
+        final InnertubeClientRequestInfo info = client.createRequestInfo();
+
+        final Map<String, List<String>> headers = new HashMap<>();
+        headers.put("X-YouTube-Client-Name", List.of(info.clientInfo.clientId));
+        headers.put("X-YouTube-Client-Version", List.of(info.clientInfo.clientVersion));
+        headers.put("Cookie", List.of(generateConsentCookie()));
+        if (!client.usesBrowserUserAgent()) {
+            headers.put("User-Agent", List.of(client.getUserAgent(localization)));
+        }
+        // Adds the account, with the origin of the page
+        final Map<String, List<String>> accountHeaders = new HashMap<>(
+                YoutubeAuth.addAccount(headers, YoutubeAuth.YOUTUBE_ORIGIN));
+        accountHeaders.put("Origin", List.of(YoutubeAuth.YOUTUBE_ORIGIN));
+
+        // Which is the one of the browser which signed in, as its cookies are sent
+        final String visitorData = getVisitorData(info, localization, contentCountry,
+                accountHeaders).value();
+        info.clientInfo.visitorData = visitorData;
+        accountHeaders.put("X-Goog-Visitor-Id", List.of(visitorData));
+
+        final JsonBuilder<JsonObject> builder = prepareJsonBuilder(localization, contentCountry,
+                info, client.getEmbedUrl());
+        addVideoIdCpnAndOkChecks(builder, videoId, cpn);
+
+        builder.object("playbackContext")
+                .object("contentPlaybackContext")
+                .value("html5Preference", "HTML5_PREF_WANTS");
+        try {
+            builder.value("signatureTimestamp",
+                    YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId));
+        } catch (final ParsingException ignored) {
+            // The streams which need it are the ones which can't be used, the others are fine
+        }
+        builder.end().end();
+
+        final byte[] body = JsonWriter.string(builder.done()).getBytes(StandardCharsets.UTF_8);
+        final String url = YOUTUBEI_V1_URL + PLAYER + "?" + DISABLE_PRETTY_PRINT_PARAMETER;
+
+        final JsonObject response = YoutubeRetry.withRetry(() ->
+                JsonUtils.toJsonObject(getValidJsonResponseBody(
+                        YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
+                                url, accountHeaders, body, localization)))));
+        YoutubeAuth.checkSessionIsAccepted(response);
+        return response;
     }
 
     @Nonnull
@@ -314,6 +445,14 @@ public final class YoutubeStreamHelper {
             return clientLevelFailure(client, "player response has no streams");
         }
 
+        if (client.requiresAccount() && !hasFormatWithAnUrl(streamingData)
+                && isNullOrEmpty(streamingData.getString(HLS_MANIFEST_URL))
+                && isNullOrEmpty(streamingData.getString(DASH_MANIFEST_URL))) {
+            // The streams of an account can be only served by the protocol which the extractor
+            // does not have (SABR), in which case the formats are there with no address
+            return clientLevelFailure(client, "player response has streams which have no URL");
+        }
+
         if (response.getObject(VIDEO_DETAILS).getBoolean("isLive", false)
                 && isNullOrEmpty(streamingData.getString(HLS_MANIFEST_URL))) {
             // Without a manifest, the streams of a running live stream can't be played
@@ -322,6 +461,19 @@ public final class YoutubeStreamHelper {
         }
 
         return null;
+    }
+
+    private static boolean hasFormatWithAnUrl(@Nonnull final JsonObject streamingData) {
+        for (final String key : new String[]{FORMATS, ADAPTIVE_FORMATS}) {
+            final JsonArray formats = streamingData.getArray(key);
+            for (int i = 0; i < formats.size(); i++) {
+                final JsonObject format = formats.getObject(i);
+                if (format.has("url") || format.has("signatureCipher") || format.has("cipher")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     @Nonnull

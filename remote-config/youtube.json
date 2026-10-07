@@ -2,7 +2,12 @@
   "schemaVersion": 1,
   "revision": 1,
   "player": {
-    "chain": ["VISIONOS", "IOS", "ANDROID_VR", "ANDROID"],
+    "chain": [
+      "VISIONOS",
+      "IOS",
+      "ANDROID_VR",
+      "ANDROID"
+    ],
     "clients": {
       "VISIONOS": {
         "clientVersion": "1.04",
@@ -25,7 +30,17 @@
         "clientVersion": "20.10.38",
         "osVersion": "11",
         "androidSdkVersion": 30
+      },
+      "WEB_EMBEDDED_PLAYER": {
+        "clientVersion": "2.20260708.00.00"
+      },
+      "TVHTML5": {
+        "clientVersion": "5.20260707"
       }
-    }
+    },
+    "accountChain": [
+      "WEB_EMBEDDED_PLAYER",
+      "TVHTML5"
+    ]
   }
 }

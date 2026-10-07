@@ -11,7 +11,7 @@ import java.util.Optional;
  *
  * @param clientVersion      the version of the app
  * @param deviceModel        the model of the device, or {@code null} if it is not sent
- * @param osVersion          the version of the system
+ * @param osVersion          the version of the system, or {@code null} if the client has none
  * @param androidSdkVersion  the SDK version of Android, or {@code -1} if it is not Android
  * @param userAgent          the {@code User-Agent} to use, or {@code null} to build it from the
  *                           other values like the official app does
@@ -21,7 +21,7 @@ import java.util.Optional;
  */
 record YoutubeClientProfile(@Nonnull String clientVersion,
                             @Nullable String deviceModel,
-                            @Nonnull String osVersion,
+                            @Nullable String osVersion,
                             int androidSdkVersion,
                             @Nullable String userAgent,
                             boolean muxedFormatsUsable) {

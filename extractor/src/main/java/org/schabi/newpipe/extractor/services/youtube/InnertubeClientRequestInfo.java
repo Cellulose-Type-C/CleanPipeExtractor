@@ -15,8 +15,12 @@ import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.MOB
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.VISIONOS_CLIENT_ID;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.VISIONOS_CLIENT_NAME;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WATCH_CLIENT_SCREEN;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.TV_CLIENT_ID;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.TV_CLIENT_NAME;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_CLIENT_ID;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_CLIENT_NAME;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_EMBEDDED_CLIENT_ID;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_EMBEDDED_CLIENT_NAME;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_HARDCODED_CLIENT_VERSION;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_MUSIC_ANALYTICS_CLIENT_ID;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_MUSIC_ANALYTICS_CLIENT_NAME;
@@ -43,6 +47,11 @@ public final class InnertubeClientRequestInfo {
         public String clientScreen;
         @Nullable
         public String visitorData;
+        /**
+         * The user agent which is sent in the context, which only some clients do.
+         */
+        @Nullable
+        public String userAgent;
 
         private ClientInfo(@Nonnull final String clientName,
                            @Nonnull final String clientVersion,
@@ -171,5 +180,26 @@ public final class InnertubeClientRequestInfo {
                 new InnertubeClientRequestInfo.DeviceInfo(MOBILE_CLIENT_PLATFORM, null,
                         profile.deviceModel(), "Android", profile.osVersion(),
                         profile.androidSdkVersion()));
+    }
+
+    @Nonnull
+    static InnertubeClientRequestInfo ofWebEmbeddedClient(
+            @Nonnull final YoutubeClientProfile profile) {
+        return new InnertubeClientRequestInfo(
+                new InnertubeClientRequestInfo.ClientInfo(WEB_EMBEDDED_CLIENT_NAME,
+                        profile.clientVersion(), WEB_EMBEDDED_CLIENT_ID, null, null),
+                new InnertubeClientRequestInfo.DeviceInfo(null, null, null, null, null, -1));
+    }
+
+    @Nonnull
+    static InnertubeClientRequestInfo ofTvDowngradedClient(
+            @Nonnull final YoutubeClientProfile profile,
+            @Nonnull final String userAgent) {
+        final InnertubeClientRequestInfo info = new InnertubeClientRequestInfo(
+                new InnertubeClientRequestInfo.ClientInfo(TV_CLIENT_NAME,
+                        profile.clientVersion(), TV_CLIENT_ID, null, null),
+                new InnertubeClientRequestInfo.DeviceInfo(null, null, null, null, null, -1));
+        info.clientInfo.userAgent = userAgent;
+        return info;
     }
 }

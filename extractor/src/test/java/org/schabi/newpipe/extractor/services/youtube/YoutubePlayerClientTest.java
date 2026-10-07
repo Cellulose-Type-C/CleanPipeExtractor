@@ -58,4 +58,33 @@ class YoutubePlayerClientTest {
     void visionOsIsTriedFirst() {
         assertEquals(YoutubePlayerClient.VISIONOS, YoutubePlayerClient.DEFAULT_CHAIN.get(0));
     }
+
+    @Test
+    void accountClientsAreRecognizedFromTheirStreamingUrls() {
+        assertEquals(Optional.of(YoutubePlayerClient.WEB_EMBEDDED), YoutubePlayerClient
+                .ofStreamingUrl("https://x.googlevideo.com/videoplayback?a=1&c=WEB_EMBEDDED_PLAYER"
+                        + "&b=2"));
+        assertEquals(Optional.of(YoutubePlayerClient.TV_DOWNGRADED), YoutubePlayerClient
+                .ofStreamingUrl("https://x.googlevideo.com/videoplayback?a=1&c=TVHTML5"));
+    }
+
+    @Test
+    void onlyTheAccountClientsNeedAnAccountAndTheJavaScriptPlayer() {
+        for (final YoutubePlayerClient client : YoutubePlayerClient.values()) {
+            final boolean account = client == YoutubePlayerClient.WEB_EMBEDDED
+                    || client == YoutubePlayerClient.TV_DOWNGRADED;
+            assertEquals(account, client.requiresAccount(), client.name());
+            assertEquals(account, client.requiresJavaScript(), client.name());
+        }
+    }
+
+    @Test
+    void onlyTheEmbeddedPlayerUsesTheUserAgentOfTheBrowser() {
+        for (final YoutubePlayerClient client : YoutubePlayerClient.values()) {
+            assertEquals(client == YoutubePlayerClient.WEB_EMBEDDED, client.usesBrowserUserAgent(),
+                    client.name());
+        }
+        assertEquals("Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+                YoutubePlayerClient.TV_DOWNGRADED.getUserAgent(null));
+    }
 }

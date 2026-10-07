@@ -49,12 +49,17 @@ class YoutubeRemoteConfigFileTest {
         assertEquals(YoutubePlayerClient.DEFAULT_CHAIN.stream()
                         .map(YoutubePlayerClient::getClientName).toList(),
                 player.getArray("chain").stream().map(String.class::cast).toList());
+        assertEquals(YoutubePlayerClient.DEFAULT_ACCOUNT_CHAIN.stream()
+                        .map(YoutubePlayerClient::getClientName).toList(),
+                player.getArray("accountChain").stream().map(String.class::cast).toList());
         for (final YoutubePlayerClient client : YoutubePlayerClient.values()) {
             final JsonObject values = player.getObject("clients")
                     .getObject(client.getClientName());
             assertFalse(values.isEmpty(), client + " is not in the file");
             assertTrue(values.has("clientVersion"), client + " has no version");
-            assertTrue(values.has("osVersion"), client + " has no OS version");
+            // The clients of the website and of the televisions have no system
+            assertEquals(client.getProfile().osVersion() != null, values.has("osVersion"),
+                    client + " OS version");
         }
     }
 
