@@ -23,6 +23,7 @@ import org.schabi.newpipe.extractor.MultiInfoItemsCollector;
 import org.schabi.newpipe.extractor.Page;
 import org.schabi.newpipe.extractor.StreamingService;
 import org.schabi.newpipe.extractor.downloader.Downloader;
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler;
@@ -103,6 +104,39 @@ public class YoutubeSearchExtractor extends SearchExtractor {
         final byte[] body = JsonWriter.string(jsonBody.done()).getBytes(StandardCharsets.UTF_8);
 
         initialData = getJsonPostResponse("search", body, localization);
+
+        if (isHiddenBehindAgeConfirmation(initialData)) {
+            throw new AgeRestrictedContentException("These results are age-restricted, and "
+                    + "YouTube only shows them to users who are signed in");
+        }
+    }
+
+    /**
+     * Tells whether YouTube replaced the results by a promo asking to sign in to confirm the age,
+     * which it does for some searches when nobody is signed in.
+     *
+     * <p>
+     * The promo is recognized by its button which signs in, so it works whatever its language
+     * and wording.
+     * </p>
+     *
+     * @param searchResponse the response to the search request
+     */
+    public static boolean isHiddenBehindAgeConfirmation(@Nonnull final JsonObject searchResponse) {
+        final JsonArray sections = searchResponse.getObject("contents")
+                .getObject("twoColumnSearchResultsRenderer").getObject("primaryContents")
+                .getObject("sectionListRenderer").getArray("contents");
+        if (sections.isEmpty()) {
+            return false;
+        }
+
+        // Nothing but the promo is in the first section, which it takes all the height of
+        final JsonArray firstSection = sections.getObject(0).getObject("itemSectionRenderer")
+                .getArray("contents");
+        return firstSection.size() == 1
+                && !firstSection.getObject(0).getObject("backgroundPromoRenderer")
+                .getObject("ctaButton").getObject("buttonRenderer")
+                .getObject("navigationEndpoint").getObject("signInEndpoint").isEmpty();
     }
 
     @Nonnull

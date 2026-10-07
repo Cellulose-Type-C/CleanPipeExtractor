@@ -10,6 +10,7 @@ import org.schabi.newpipe.extractor.channel.ChannelExtractor;
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor;
 import org.schabi.newpipe.extractor.comments.CommentsExtractor;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
+import org.schabi.newpipe.extractor.exceptions.NotSignedInException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.feed.FeedExtractor;
 import org.schabi.newpipe.extractor.kiosk.KioskList;
@@ -62,6 +63,7 @@ import java.util.EnumSet;
 import java.util.List;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 /*
  * Created by Christian Schabesberger on 23.08.15.
@@ -310,6 +312,48 @@ public class YoutubeService extends StreamingService {
      */
     public int getRemoteConfigRevision() {
         return YoutubeRemoteConfig.getAppliedRevision();
+    }
+
+    /**
+     * Sets who the requests to the website of YouTube are made as. See
+     * {@link YoutubeAuthProvider}. Without one, or while it has no cookies, they are anonymous.
+     *
+     * <p>
+     * Call {@link #onAccountChanged()} when the user signs in or out.
+     * </p>
+     *
+     * @param provider the provider, or {@code null} for none
+     */
+    public void setAuthProvider(@Nullable final YoutubeAuthProvider provider) {
+        YoutubeAuth.setProvider(provider);
+        onAccountChanged();
+    }
+
+    /**
+     * @return whether the provider currently has an account, which does not mean that YouTube
+     * accepts it, see {@link #getAccountInfo()}
+     */
+    public boolean isSignedIn() {
+        return YoutubeAuth.isSignedIn();
+    }
+
+    /**
+     * Forgets what was learnt while the previous account, or nobody, was signed in. To be called
+     * after the user signs in or out.
+     */
+    public void onAccountChanged() {
+        YoutubeStreamHelper.clearVisitorDataCache();
+    }
+
+    /**
+     * Asks YouTube who is signed in, which is also the way to know that it accepts the session.
+     *
+     * @return the account
+     * @throws NotSignedInException if there is no account, or YouTube does not accept it
+     */
+    @Nonnull
+    public YoutubeAccountInfo getAccountInfo() throws IOException, ExtractionException {
+        return YoutubeAccountHelper.getAccountInfo(getLocalization(), getContentCountry());
     }
 
     /*//////////////////////////////////////////////////////////////////////////

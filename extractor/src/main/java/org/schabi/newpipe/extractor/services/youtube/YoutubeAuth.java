@@ -1,0 +1,281 @@
+package org.schabi.newpipe.extractor.services.youtube;
+
+import com.grack.nanojson.JsonObject;
+
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+import java.util.regex.Pattern;
+
+/**
+ * Adds the account of a {@link YoutubeAuthProvider} to the requests to the website of YouTube.
+ *
+ * <p>
+ * The website proves a request comes from the owner of the account with the cookies of the
+ * session, and with an {@code Authorization} header which is a hash of the time, one of the
+ * cookies and the origin of the page, so that the cookies alone are not enough to forge it from
+ * another site.
+ * </p>
+ */
+final class YoutubeAuth {
+
+    /** The cookies which the {@code Authorization} header is made from, with its schemes. */
+    private static final Map<String, String> HASHED_COOKIES = new LinkedHashMap<>();
+
+    static {
+        HASHED_COOKIES.put("SAPISID", "SAPISIDHASH");
+        HASHED_COOKIES.put("__Secure-1PAPISID", "SAPISID1PHASH");
+        HASHED_COOKIES.put("__Secure-3PAPISID", "SAPISID3PHASH");
+    }
+
+    /** What a cookie is called, and what it can hold, so that no other header can be injected. */
+    private static final Pattern COOKIE_NAME = Pattern.compile("[A-Za-z0-9_.-]+");
+    private static final Pattern COOKIE_VALUE =
+            Pattern.compile("[\\x21\\x23-\\x2B\\x2D-\\x3A\\x3C-\\x5B\\x5D-\\x7E]*");
+
+    /** The hosts which an account is sent to, with the origin of their pages. */
+    static final String YOUTUBE_ORIGIN = "https://www.youtube.com";
+    static final String YOUTUBE_MUSIC_ORIGIN = "https://music.youtube.com";
+
+    private static final long REJECTION_NOTIFICATION_INTERVAL_NANOS = 30_000_000_000L;
+
+    @Nullable
+    private static volatile YoutubeAuthProvider provider;
+    private static volatile LongSupplier nanoClock = System::nanoTime;
+    private static volatile LongSupplier epochSecondsClock =
+            () -> System.currentTimeMillis() / 1000;
+    private static final AtomicLong LAST_REJECTION_NOTIFICATION_NANOS = new AtomicLong();
+    private static volatile boolean rejectionEverNotified;
+
+    private YoutubeAuth() {
+    }
+
+    static void setProvider(@Nullable final YoutubeAuthProvider newProvider) {
+        provider = newProvider;
+    }
+
+    /** For tests, which control the time. */
+    static void setClocks(@Nonnull final LongSupplier newNanoClock,
+                          @Nonnull final LongSupplier newEpochSecondsClock) {
+        nanoClock = newNanoClock;
+        epochSecondsClock = newEpochSecondsClock;
+    }
+
+    static void resetClocks() {
+        nanoClock = System::nanoTime;
+        epochSecondsClock = () -> System.currentTimeMillis() / 1000;
+        rejectionEverNotified = false;
+    }
+
+    /**
+     * @return the cookies of the account which can be sent, or an empty map if nobody is signed
+     * in, which is also the case if the provider fails
+     */
+    @Nonnull
+    private static Map<String, String> getValidCookies() {
+        final YoutubeAuthProvider current = provider;
+        if (current == null) {
+            return Map.of();
+        }
+
+        final Map<String, String> cookies;
+        try {
+            cookies = current.getCookies();
+        } catch (final RuntimeException e) {
+            return Map.of();
+        }
+        if (cookies == null) {
+            return Map.of();
+        }
+
+        final Map<String, String> valid = new LinkedHashMap<>();
+        cookies.forEach((name, value) -> {
+            if (name != null && value != null && COOKIE_NAME.matcher(name).matches()
+                    && COOKIE_VALUE.matcher(value).matches()) {
+                valid.put(name, value);
+            }
+        });
+        // Without one of these the requests could not be signed, so it is not a session
+        if (!valid.containsKey("SAPISID") && !valid.containsKey("__Secure-3PAPISID")
+                && !valid.containsKey("__Secure-1PAPISID")) {
+            return Map.of();
+        }
+        return valid;
+    }
+
+    static boolean isSignedIn() {
+        return !getValidCookies().isEmpty();
+    }
+
+    /**
+     * @return the brand account to act as, or {@code null} if nobody is signed in or the Google
+     * account itself is used
+     */
+    @Nullable
+    static String getOnBehalfOfUser() {
+        if (!isSignedIn()) {
+            return null;
+        }
+        try {
+            final String id = provider.getOnBehalfOfUser();
+            return id == null || !COOKIE_VALUE.matcher(id).matches() || id.isEmpty() ? null : id;
+        } catch (final RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Adds the account to the headers of a request to a page of YouTube.
+     *
+     * @param headers the headers of the request, which are not changed
+     * @param origin  the origin of the website which is requested, either
+     *                {@link #YOUTUBE_ORIGIN} or {@link #YOUTUBE_MUSIC_ORIGIN}
+     * @return the headers of the request with the account, or {@code headers} if nobody is signed
+     * in
+     */
+    @Nonnull
+    static Map<String, List<String>> addAccount(@Nonnull final Map<String, List<String>> headers,
+                                                @Nonnull final String origin) {
+        final Map<String, String> cookies = getValidCookies();
+        if (cookies.isEmpty()) {
+            return headers;
+        }
+        final String authorization = createAuthorization(cookies, origin,
+                epochSecondsClock.getAsLong());
+        if (authorization == null) {
+            return headers;
+        }
+
+        final YoutubeAuthProvider current = provider;
+        int authUser = 0;
+        String onBehalfOfUser = null;
+        try {
+            authUser = Math.max(0, current.getAuthUser());
+            onBehalfOfUser = getOnBehalfOfUser();
+        } catch (final RuntimeException ignored) {
+            // The account is used without these
+        }
+
+        final Map<String, List<String>> result = new HashMap<>(headers);
+        result.put("Cookie", List.of(mergeCookies(headers.get("Cookie"), cookies)));
+        result.put("Authorization", List.of(authorization));
+        result.put("X-Goog-AuthUser", List.of(String.valueOf(authUser)));
+        result.put("X-Origin", List.of(origin));
+        result.put("Origin", List.of(origin));
+        if (onBehalfOfUser != null) {
+            result.put("X-Goog-PageId", List.of(onBehalfOfUser));
+        }
+        return result;
+    }
+
+    /**
+     * @return the value of the {@code Cookie} header of the cookies which the request had, with
+     * those of the account, which win if the same one is in both
+     */
+    @Nonnull
+    static String mergeCookies(@Nullable final List<String> existingHeaderValues,
+                               @Nonnull final Map<String, String> accountCookies) {
+        final Map<String, String> merged = new LinkedHashMap<>();
+        if (existingHeaderValues != null) {
+            for (final String header : existingHeaderValues) {
+                for (final String cookie : header.split(";\\s*")) {
+                    final int separator = cookie.indexOf('=');
+                    if (separator > 0) {
+                        merged.put(cookie.substring(0, separator), cookie.substring(separator + 1));
+                    }
+                }
+            }
+        }
+        merged.putAll(accountCookies);
+
+        final List<String> pairs = new ArrayList<>();
+        merged.forEach((name, value) -> pairs.add(name + "=" + value));
+        return String.join("; ", pairs);
+    }
+
+    /**
+     * Creates the value of the {@code Authorization} header of a request.
+     *
+     * <p>
+     * It has one hash for each of the cookies {@code SAPISID}, {@code __Secure-1PAPISID} and
+     * {@code __Secure-3PAPISID} which exist, each being the SHA-1 of the time in seconds, the
+     * cookie and the origin separated by spaces, which is how the website does it.
+     * </p>
+     *
+     * @return the header value, or {@code null} if there is none of the cookies
+     */
+    @Nullable
+    static String createAuthorization(@Nonnull final Map<String, String> cookies,
+                                      @Nonnull final String origin,
+                                      final long epochSeconds) {
+        final List<String> parts = new ArrayList<>();
+        HASHED_COOKIES.forEach((cookieName, scheme) -> {
+            final String value = cookies.get(cookieName);
+            if (value != null && !value.isEmpty()) {
+                parts.add(scheme + " " + epochSeconds + "_"
+                        + sha1Hex(epochSeconds + " " + value + " " + origin));
+            }
+        });
+        return parts.isEmpty() ? null : String.join(" ", parts);
+    }
+
+    @Nonnull
+    private static String sha1Hex(@Nonnull final String text) {
+        try {
+            final byte[] hash = MessageDigest.getInstance("SHA-1")
+                    .digest(text.getBytes(StandardCharsets.UTF_8));
+            final StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (final byte b : hash) {
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16))
+                        .append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (final NoSuchAlgorithmException e) {
+            // Every Java platform has it
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Tells the provider if YouTube answered a signed in request as if nobody was signed in.
+     *
+     * @param response a response of the website of YouTube, to a request which had the account
+     */
+    static void checkSessionIsAccepted(@Nonnull final JsonObject response) {
+        final YoutubeAuthProvider current = provider;
+        if (current == null || !isSignedIn()) {
+            return;
+        }
+
+        final JsonObject webContext = response.getObject("responseContext")
+                .getObject("mainAppWebResponseContext");
+        if (!webContext.getBoolean("loggedOut", false)) {
+            return;
+        }
+
+        // Many requests are made at once, and one notification is enough
+        final long now = nanoClock.getAsLong();
+        final long last = LAST_REJECTION_NOTIFICATION_NANOS.get();
+        if (rejectionEverNotified && now - last < REJECTION_NOTIFICATION_INTERVAL_NANOS) {
+            return;
+        }
+        if (!LAST_REJECTION_NOTIFICATION_NANOS.compareAndSet(last, now)) {
+            return;
+        }
+        rejectionEverNotified = true;
+        try {
+            current.onSessionRejected();
+        } catch (final RuntimeException ignored) {
+            // Not the business of the extractor
+        }
+    }
+}

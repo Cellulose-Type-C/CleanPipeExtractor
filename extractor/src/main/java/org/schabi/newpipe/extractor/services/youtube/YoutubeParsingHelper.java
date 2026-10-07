@@ -1008,6 +1008,12 @@ public final class YoutubeParsingHelper {
         return responseBody;
     }
 
+    @Nonnull
+    private static JsonObject checkSessionIsAccepted(@Nonnull final JsonObject response) {
+        YoutubeAuth.checkSessionIsAccepted(response);
+        return response;
+    }
+
     public static JsonObject getJsonPostResponse(@Nonnull final String endpoint,
                                                  final byte[] body,
                                                  @Nonnull final Localization localization)
@@ -1015,9 +1021,10 @@ public final class YoutubeParsingHelper {
         final var headers = getYouTubeHeaders();
 
         final String url = YOUTUBEI_V1_URL + endpoint + "?" + DISABLE_PRETTY_PRINT_PARAMETER;
-        return YoutubeRetry.withRetry(() -> JsonUtils.toJsonObject(getValidJsonResponseBody(
-                YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
-                        url, headers, body, localization)))));
+        return checkSessionIsAccepted(YoutubeRetry.withRetry(() ->
+                JsonUtils.toJsonObject(getValidJsonResponseBody(
+                        YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
+                                url, headers, body, localization))))));
     }
 
     public static JsonObject getJsonPostResponse(@Nonnull final String endpoint,
@@ -1036,9 +1043,10 @@ public final class YoutubeParsingHelper {
         }
 
         final String url = YOUTUBEI_V1_URL + endpoint + queryParametersString;
-        return YoutubeRetry.withRetry(() -> JsonUtils.toJsonObject(getValidJsonResponseBody(
-                YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
-                        url, headers, body, localization)))));
+        return checkSessionIsAccepted(YoutubeRetry.withRetry(() ->
+                JsonUtils.toJsonObject(getValidJsonResponseBody(
+                        YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
+                                url, headers, body, localization))))));
     }
 
     @Nonnull
@@ -1090,24 +1098,26 @@ public final class YoutubeParsingHelper {
     }
 
     /**
-     * Returns a {@link Map} containing the required YouTube Music headers.
+     * Returns a {@link Map} containing the required YouTube Music headers, with the account of
+     * the {@link YoutubeAuthProvider} if there is one.
      */
     @Nonnull
     public static Map<String, List<String>> getYoutubeMusicHeaders() {
         final var headers = new HashMap<>(getOriginReferrerHeaders(YOUTUBE_MUSIC_URL));
         headers.putAll(getClientHeaders(WEB_REMIX_CLIENT_ID, youtubeMusicClientVersion));
-        return headers;
+        return YoutubeAuth.addAccount(headers, YoutubeAuth.YOUTUBE_MUSIC_ORIGIN);
     }
 
     /**
      * Returns a {@link Map} containing the required YouTube headers, including the
-     * <code>CONSENT</code> cookie to prevent redirects to <code>consent.youtube.com</code>
+     * <code>CONSENT</code> cookie to prevent redirects to <code>consent.youtube.com</code>, and
+     * the account of the {@link YoutubeAuthProvider} if there is one.
      */
     public static Map<String, List<String>> getYouTubeHeaders()
             throws ExtractionException, IOException {
         final var headers = getClientInfoHeaders();
         headers.put("Cookie", List.of(generateConsentCookie()));
-        return headers;
+        return YoutubeAuth.addAccount(headers, YoutubeAuth.YOUTUBE_ORIGIN);
     }
 
     /**
@@ -1496,8 +1506,18 @@ public final class YoutubeParsingHelper {
                 .object("user")
                 // TODO: provide a way to enable restricted mode with:
                 //  .value("enableSafetyMode", boolean)
-                .value("lockedSafetyMode", false)
-                .end()
+                .value("lockedSafetyMode", false);
+
+        // Only the website has accounts, and the mobile clients never get one
+        final String clientName = innertubeClientRequestInfo.clientInfo.clientName;
+        if (WEB_CLIENT_NAME.equals(clientName) || WEB_REMIX_CLIENT_NAME.equals(clientName)) {
+            final String onBehalfOfUser = YoutubeAuth.getOnBehalfOfUser();
+            if (onBehalfOfUser != null) {
+                builder.value("onBehalfOfUser", onBehalfOfUser);
+            }
+        }
+
+        builder.end()
                 .end();
 
         return builder;
