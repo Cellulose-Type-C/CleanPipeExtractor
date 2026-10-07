@@ -234,7 +234,16 @@ public final class YoutubeStreamHelper {
             throws IOException, ExtractionException {
         final PlayerResult result = getPlayerResponse(YoutubePlayerClient.getChain(),
                 CLIENT_HEALTH, contentCountry, localization, videoId);
-        if (result.failure() == null || !canAnAccountHelp(result)) {
+        if (result.failure() == null) {
+            return result;
+        }
+        if (!canAnAccountHelp(result)) {
+            YoutubeDiagnostics.log(() -> "The clients with an account are not asked: "
+                    + (!YoutubeAuth.isSignedIn() ? "nobody is signed in"
+                    : !YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable()
+                    ? "there is no JavaScript runtime"
+                    : YoutubePlayerClient.getAccountChain().isEmpty() ? "they are switched off"
+                    : "an account does not change this refusal"));
             return result;
         }
 
@@ -285,7 +294,9 @@ public final class YoutubeStreamHelper {
             final JsonObject response = requestAccountPlayerResponse(client, contentCountry,
                     localization, videoId, cpn);
 
-            if (findFailure(client, response, videoId) != null) {
+            final Failure failure = findFailure(client, response, videoId);
+            YoutubeDiagnostics.log(() -> describe(client, response, failure));
+            if (failure != null) {
                 continue;
             }
 
@@ -295,6 +306,9 @@ public final class YoutubeStreamHelper {
                 YoutubeJavaScriptPlayerManager.prepareStreamingData(videoId,
                         response.getObject(STREAMING_DATA));
             } catch (final ParsingException e) {
+                YoutubeDiagnostics.log(() -> client.getClientName()
+                        + ": the challenges of its streams could not be solved: "
+                        + e.getMessage());
                 continue;
             }
 
@@ -382,6 +396,7 @@ public final class YoutubeStreamHelper {
             final JsonObject response = clientResponse.response();
 
             final Failure failure = findFailure(client, clientResponse.judged(), videoId);
+            YoutubeDiagnostics.log(() -> describe(client, response, failure));
             if (failure == null) {
                 health.recordSuccess(client);
                 // Now that a client is known to work, the ones which failed before it are the
@@ -461,6 +476,38 @@ public final class YoutubeStreamHelper {
         }
 
         return null;
+    }
+
+    /**
+     * Describes the answer of a client in a line, without anything of the account.
+     */
+    @Nonnull
+    private static String describe(@Nonnull final YoutubePlayerClient client,
+                                   @Nonnull final JsonObject response,
+                                   @Nullable final Failure failure) {
+        final JsonObject playability = response.getObject(PLAYABILITY_STATUS);
+        final JsonObject streamingData = response.getObject(STREAMING_DATA);
+        final JsonArray formats = streamingData.getArray(FORMATS);
+        final JsonArray adaptiveFormats = streamingData.getArray(ADAPTIVE_FORMATS);
+        int withUrl = 0;
+        int withCipher = 0;
+        int withDrm = 0;
+        for (final JsonArray array : new JsonArray[]{formats, adaptiveFormats}) {
+            for (int i = 0; i < array.size(); i++) {
+                final JsonObject format = array.getObject(i);
+                withUrl += format.has("url") ? 1 : 0;
+                withCipher += format.has("signatureCipher") || format.has("cipher") ? 1 : 0;
+                withDrm += format.getArray("drmFamilies").isEmpty() ? 0 : 1;
+            }
+        }
+        return client.getClientName() + ": " + playability.getString("status", "no status")
+                + (playability.has("reason") ? " (" + playability.getString("reason") + ")" : "")
+                + ", " + formats.size() + " formats and " + adaptiveFormats.size()
+                + " adaptive ones (" + withUrl + " with a URL, " + withCipher
+                + " with a cipher, " + withDrm + " with DRM)"
+                + (failure == null ? ", usable"
+                : ", " + (failure.clientLevel() ? "refused by the client" : "refused for the video")
+                + ": " + failure.exception().getClass().getSimpleName());
     }
 
     private static boolean hasFormatWithAnUrl(@Nonnull final JsonObject streamingData) {

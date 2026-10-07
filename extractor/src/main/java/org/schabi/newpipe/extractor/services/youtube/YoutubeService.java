@@ -61,6 +61,7 @@ import org.schabi.newpipe.extractor.suggestion.SuggestionExtractor;
 import java.io.IOException;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.function.Consumer;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -345,6 +346,19 @@ public class YoutubeService extends StreamingService {
      */
     public void prepareJavaScriptPlayer() throws ParsingException {
         YoutubeJavaScriptPlayerManager.prepareCurrentPlayer();
+    }
+
+    /**
+     * Sets a listener which is told what the extraction of streams does: which client was asked,
+     * what it answered, and what took how long, as short lines of text. It is meant to be logged
+     * in debug builds, to find out why a video can not be played. Nothing is said about the
+     * account of the user, only about clients and answers.
+     *
+     * @param listener the listener, or {@code null} for none
+     */
+    public void setDiagnosticsListener(
+            @Nullable final Consumer<String> listener) {
+        YoutubeDiagnostics.setListener(listener);
     }
 
     /**

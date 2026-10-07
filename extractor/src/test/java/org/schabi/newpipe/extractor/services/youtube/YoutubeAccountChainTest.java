@@ -591,4 +591,95 @@ class YoutubeAccountChainTest {
             assertTrue(client.requiresJavaScript(), client.name());
         }
     }
+
+    // Diagnostics
+
+    @Test
+    void diagnosticsTellWhatEachClientAnswered() throws Exception {
+        final List<String> lines = new ArrayList<>();
+        YoutubeDiagnostics.setListener(lines::add);
+        try {
+            youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+
+            fetch();
+
+            assertTrue(lines.contains("VISIONOS: LOGIN_REQUIRED (Sign in to confirm your age), "
+                    + "0 formats and 0 adaptive ones (0 with a URL, 0 with a cipher, 0 with DRM)"
+                    + ", refused for the video: AgeRestrictedContentException"), lines.toString());
+            assertTrue(lines.contains("WEB_EMBEDDED_PLAYER: OK, 1 formats and 2 adaptive ones "
+                    + "(2 with a URL, 1 with a cipher, 0 with DRM), usable"), lines.toString());
+            assertTrue(lines.stream().anyMatch(line -> line.startsWith("Solved 2 n challenges and "
+                    + "1 signature lengths for the player abcd1234 in ")), lines.toString());
+        } finally {
+            YoutubeDiagnostics.setListener(null);
+        }
+    }
+
+    @Test
+    void diagnosticsNeverTellAnythingOfTheAccount() throws Exception {
+        final List<String> lines = new ArrayList<>();
+        YoutubeDiagnostics.setListener(lines::add);
+        try {
+            account.cookies.put("LOGIN_INFO", "very-secret-login-info");
+            youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", AGE_GATE);
+            youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
+
+            fetch();
+
+            final String everything = String.join("\n", lines);
+            assertFalse(lines.isEmpty());
+            for (final String secret : List.of("sapisid-value", "three-p", "very-secret",
+                    "SAPISIDHASH", "Authorization", "visitor-of")) {
+                assertFalse(everything.contains(secret), secret + " in " + everything);
+            }
+        } finally {
+            YoutubeDiagnostics.setListener(null);
+        }
+    }
+
+    @Test
+    void diagnosticsSayWhyTheAccountClientsAreNotAsked() throws Exception {
+        final List<String> lines = new ArrayList<>();
+        YoutubeDiagnostics.setListener(lines::add);
+        try {
+            account.cookies = Map.of();
+            fetch();
+            YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(null);
+            account.cookies = new LinkedHashMap<>(Map.of("SAPISID", "x"));
+            fetch();
+
+            assertTrue(lines.contains("The clients with an account are not asked: nobody is "
+                    + "signed in"), lines.toString());
+            assertTrue(lines.contains("The clients with an account are not asked: there is no "
+                    + "JavaScript runtime"), lines.toString());
+        } finally {
+            YoutubeDiagnostics.setListener(null);
+        }
+    }
+
+    @Test
+    void listenerWhichFailsDoesNotBreakTheExtraction() throws Exception {
+        YoutubeDiagnostics.setListener(line -> {
+            throw new IllegalStateException("broken listener");
+        });
+        try {
+            youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+
+            assertEquals(YoutubePlayerClient.WEB_EMBEDDED, fetch().client());
+        } finally {
+            YoutubeDiagnostics.setListener(null);
+        }
+    }
+
+    @Test
+    void nothingIsBuiltWithoutAListener() throws Exception {
+        final AtomicInteger built = new AtomicInteger();
+
+        YoutubeDiagnostics.log(() -> {
+            built.incrementAndGet();
+            return "x";
+        });
+
+        assertEquals(0, built.get());
+    }
 }

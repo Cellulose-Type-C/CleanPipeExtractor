@@ -271,7 +271,12 @@ final class YoutubeChallengeSolver {
             if (current.nAnswers.size() + missingN.size() > MAX_REMEMBERED_N_CHALLENGES) {
                 current.nAnswers.clear();
             }
+            final long startedAt = System.nanoTime();
             run(currentRuntime, current, buildRequests(missingN, missingLengths));
+            YoutubeDiagnostics.log(() -> "Solved " + missingN.size() + " n challenges and "
+                    + missingLengths.size() + " signature lengths for the player "
+                    + current.player.id() + " in "
+                    + Duration.ofNanos(System.nanoTime() - startedAt).toMillis() + " ms");
             return current;
         }
     }
@@ -320,6 +325,9 @@ final class YoutubeChallengeSolver {
             preprocessed = store.load(player.player.id());
         }
 
+        final boolean fromStore = preprocessed != null;
+        YoutubeDiagnostics.log(() -> "Solving with the player " + player.player.id()
+                + (fromStore ? " made before" : ", which has to be made first"));
         if (preprocessed != null) {
             try {
                 final JsonObject result = execute(currentRuntime,
