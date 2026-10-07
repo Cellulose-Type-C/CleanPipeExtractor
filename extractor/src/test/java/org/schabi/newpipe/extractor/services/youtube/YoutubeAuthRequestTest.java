@@ -14,9 +14,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.downloader.Downloader;
 import org.schabi.newpipe.extractor.downloader.Request;
 import org.schabi.newpipe.extractor.downloader.Response;
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
 import org.schabi.newpipe.extractor.exceptions.NotSignedInException;
 import org.schabi.newpipe.extractor.localization.ContentCountry;
 import org.schabi.newpipe.extractor.localization.Localization;
@@ -47,6 +49,8 @@ class YoutubeAuthRequestTest {
     private static final class ScriptedYoutube extends Downloader {
         final List<Sent> sent = new ArrayList<>();
         String accountMenu = "{}";
+        /** What the player requests are answered with, or null for a playable video. */
+        String playerAnswer;
         // The extractor refuses answers which are too short to be real
         String search = "{\"responseContext\":{\"serviceTrackingParams\":[]},"
                 + "\"contents\":{\"twoColumnSearchResultsRenderer\":{}}}";
@@ -70,6 +74,9 @@ class YoutubeAuthRequestTest {
             }
             if (url.contains("/search")) {
                 return response(search);
+            }
+            if (playerAnswer != null && url.contains("/player")) {
+                return response(playerAnswer);
             }
             return response("{\"playabilityStatus\":{\"status\":\"OK\"},"
                     + "\"videoDetails\":{\"videoId\":\"" + VIDEO_ID + "\"},"
@@ -322,5 +329,40 @@ class YoutubeAuthRequestTest {
 
         assertFalse(service().isSignedIn());
         assertNotNull(service());
+    }
+
+    // The age restriction of a video
+
+    private void answerWithAnAgeRestriction() {
+        youtube.playerAnswer = "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\","
+                + "\"reason\":\"Sign in to confirm your age\"},\"videoDetails\":{}}";
+    }
+
+    @Test
+    void ageRestrictedVideoSaysItNeedsSigningInOnlyIfNobodyIsSignedIn() {
+        answerWithAnAgeRestriction();
+        account.cookies = Map.of();
+
+        final Exception anonymous = assertThrows(
+                AgeRestrictedContentException.class,
+                () -> ServiceList.YouTube
+                        .getStreamExtractor("https://www.youtube.com/watch?v=" + VIDEO_ID)
+                        .fetchPage());
+
+        assertTrue(anonymous.getMessage().contains("anonymously"), anonymous.getMessage());
+    }
+
+    @Test
+    void ageRestrictedVideoDoesNotTellToSignInWhenSignedIn() {
+        answerWithAnAgeRestriction();
+
+        final Exception signedIn = assertThrows(
+                AgeRestrictedContentException.class,
+                () -> ServiceList.YouTube
+                        .getStreamExtractor("https://www.youtube.com/watch?v=" + VIDEO_ID)
+                        .fetchPage());
+
+        assertFalse(signedIn.getMessage().contains("anonymously"), signedIn.getMessage());
+        assertTrue(signedIn.getMessage().contains("even when signed in"), signedIn.getMessage());
     }
 }

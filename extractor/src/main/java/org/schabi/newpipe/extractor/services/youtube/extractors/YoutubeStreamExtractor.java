@@ -45,8 +45,10 @@ import org.schabi.newpipe.extractor.Image;
 import org.schabi.newpipe.extractor.MediaFormat;
 import org.schabi.newpipe.extractor.MetaInfo;
 import org.schabi.newpipe.extractor.MultiInfoItemsCollector;
+import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.StreamingService;
 import org.schabi.newpipe.extractor.downloader.Downloader;
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
@@ -867,6 +869,13 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         // Set before throwing, as the error message of the response is read after a failure
         playerResponse = result.playerResponse();
         if (result.failure() != null) {
+            if (result.failure() instanceof AgeRestrictedContentException
+                    && ServiceList.YouTube.isSignedIn()) {
+                // Signing in does not help yet, as the clients which take an account need a player
+                // which the extractor does not have, so do not tell to sign in
+                throw new AgeRestrictedContentException("This age-restricted video can't be "
+                        + "played yet, even when signed in", result.failure());
+            }
             throw result.failure();
         }
 
