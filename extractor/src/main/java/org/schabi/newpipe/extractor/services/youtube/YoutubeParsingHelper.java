@@ -1017,9 +1017,10 @@ public final class YoutubeParsingHelper {
             throws IOException, ExtractionException {
         final var headers = getYouTubeHeaders();
 
-        return JsonUtils.toJsonObject(getValidJsonResponseBody(
-                getDownloader().postWithContentTypeJson(YOUTUBEI_V1_URL + endpoint + "?"
-                        + DISABLE_PRETTY_PRINT_PARAMETER, headers, body, localization)));
+        final String url = YOUTUBEI_V1_URL + endpoint + "?" + DISABLE_PRETTY_PRINT_PARAMETER;
+        return YoutubeRetry.withRetry(() -> JsonUtils.toJsonObject(getValidJsonResponseBody(
+                YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
+                        url, headers, body, localization)))));
     }
 
     public static JsonObject getJsonPostResponse(@Nonnull final String endpoint,
@@ -1037,9 +1038,10 @@ public final class YoutubeParsingHelper {
                     + "&" + DISABLE_PRETTY_PRINT_PARAMETER;
         }
 
-        return JsonUtils.toJsonObject(getValidJsonResponseBody(
-                getDownloader().postWithContentTypeJson(YOUTUBEI_V1_URL + endpoint
-                        + queryParametersString, headers, body, localization)));
+        final String url = YOUTUBEI_V1_URL + endpoint + queryParametersString;
+        return YoutubeRetry.withRetry(() -> JsonUtils.toJsonObject(getValidJsonResponseBody(
+                YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
+                        url, headers, body, localization)))));
     }
 
     @Nonnull
@@ -1424,12 +1426,13 @@ public final class YoutubeParsingHelper {
         final byte[] body = JsonWriter.string(builder.done())
                 .getBytes(StandardCharsets.UTF_8);
 
-        final String visitorData = JsonUtils.toJsonObject(getValidJsonResponseBody(getDownloader()
-                .postWithContentTypeJson(
-                        innertubeDomainAndVersionEndpoint
-                                + (useGuideEndpoint ? "guide" : "visitor_id") + "?"
-                                + DISABLE_PRETTY_PRINT_PARAMETER,
-                        httpHeaders, body)))
+        final String url = innertubeDomainAndVersionEndpoint
+                + (useGuideEndpoint ? "guide" : "visitor_id") + "?"
+                + DISABLE_PRETTY_PRINT_PARAMETER;
+        final String visitorData = YoutubeRetry.withRetry(() ->
+                        JsonUtils.toJsonObject(getValidJsonResponseBody(
+                                YoutubeRetry.checkServerError(getDownloader()
+                                        .postWithContentTypeJson(url, httpHeaders, body)))))
                 .getObject("responseContext")
                 .getString("visitorData");
 

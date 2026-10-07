@@ -480,8 +480,9 @@ public final class YoutubeStreamHelper {
         final String url = YOUTUBEI_V1_GAPIS_URL + PLAYER + "?" + DISABLE_PRETTY_PRINT_PARAMETER
                 + "&t=" + generateTParameter() + "&id=" + videoId;
 
-        return JsonUtils.toJsonObject(getValidJsonResponseBody(
-                getDownloader().postWithContentTypeJson(url, headers, body, localization)));
+        return YoutubeRetry.withRetry(() -> JsonUtils.toJsonObject(getValidJsonResponseBody(
+                YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
+                        url, headers, body, localization)))));
     }
 
     /**

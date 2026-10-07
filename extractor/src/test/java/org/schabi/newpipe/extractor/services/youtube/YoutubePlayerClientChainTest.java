@@ -29,6 +29,7 @@ import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper.PlayerResult;
 
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -54,6 +55,10 @@ class YoutubePlayerClientChainTest {
         final Map<String, String> playerResponses = new HashMap<>();
         final Map<String, IOException> playerFailures = new HashMap<>();
         final Map<String, ReCaptchaException> playerCaptchas = new HashMap<>();
+        /** How many times a client's player request fails with a transient error, first. */
+        final Map<String, Integer> transientFailuresLeft = new HashMap<>();
+        /** How many times a client's player request is answered with HTTP 503, first. */
+        final Map<String, Integer> serverErrorsLeft = new HashMap<>();
         /** The clients which were asked for a player response, in order. */
         final List<String> playerRequests = new ArrayList<>();
         /** The language of each of the player requests, in order. */
@@ -93,6 +98,13 @@ class YoutubePlayerClientChainTest {
             }
             if (playerCaptchas.containsKey(clientName)) {
                 throw playerCaptchas.get(clientName);
+            }
+            if (transientFailuresLeft.merge(clientName, -1, Integer::sum) >= 0) {
+                throw new SocketTimeoutException("Read timed out");
+            }
+            if (serverErrorsLeft.merge(clientName, -1, Integer::sum) >= 0) {
+                return new Response(503, "Service Unavailable", Map.of(), "overloaded",
+                        "https://youtubei.googleapis.com/youtubei/v1/player");
             }
             // A response can be given for one language only, with the key "CLIENT|localization code"
             final String response = playerResponses.getOrDefault(clientName + "|" + language,
@@ -499,6 +511,41 @@ class YoutubePlayerClientChainTest {
 
         assertThrows(ReCaptchaException.class, this::fetch);
         assertEquals(List.of("VISIONOS"), youtube.playerRequests);
+    }
+
+    @Test
+    void transientNetworkErrorIsRepeatedWithTheSameClient() throws Exception {
+        scriptAll(ok());
+        youtube.transientFailuresLeft.put("VISIONOS", 1);
+
+        final PlayerResult result = fetch();
+
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+        assertEquals(List.of("VISIONOS", "VISIONOS"), youtube.playerRequests);
+    }
+
+    @Test
+    void serverErrorIsRepeatedWithTheSameClient() throws Exception {
+        scriptAll(ok());
+        youtube.serverErrorsLeft.put("VISIONOS", 2);
+
+        final PlayerResult result = fetch();
+
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+        assertEquals(3, youtube.playerRequests.size());
+    }
+
+    @Test
+    void persistentServerErrorIsAnIoErrorAndNotAnotherClient() {
+        scriptAll(ok());
+        youtube.serverErrorsLeft.put("VISIONOS", 10);
+
+        final IOException e = assertThrows(IOException.class, this::fetch);
+
+        assertTrue(e.getMessage().contains("503"));
+        assertEquals(List.of("VISIONOS", "VISIONOS", "VISIONOS"), youtube.playerRequests);
     }
 
     // Health
