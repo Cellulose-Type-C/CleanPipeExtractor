@@ -119,7 +119,7 @@ public final class YoutubeStreamHelper {
         });
 
         try {
-            getVisitorData(InnertubeClientRequestInfo.ofVisionOsClient(), localization,
+            getVisitorData(YoutubePlayerClient.VISIONOS.createRequestInfo(), localization,
                     contentCountry, getPlayerHeaders(YoutubePlayerClient.VISIONOS, localization));
             YoutubeBackgroundExecutor.await(webFuture);
         } finally {
@@ -229,7 +229,7 @@ public final class YoutubeStreamHelper {
                                                  @Nonnull final Localization localization,
                                                  @Nonnull final String videoId)
             throws IOException, ExtractionException {
-        return getPlayerResponse(YoutubePlayerClient.DEFAULT_CHAIN, CLIENT_HEALTH, contentCountry,
+        return getPlayerResponse(YoutubePlayerClient.getChain(), CLIENT_HEALTH, contentCountry,
                 localization, videoId);
     }
 

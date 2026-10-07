@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.grack.nanojson.JsonObject;
 import com.grack.nanojson.JsonParser;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.schabi.newpipe.extractor.NewPipe;
@@ -63,6 +64,10 @@ class YoutubePlayerClientChainTest {
         final List<String> playerRequests = new ArrayList<>();
         /** The language of each of the player requests, in order. */
         final List<String> playerRequestLanguages = new ArrayList<>();
+        /** The {@code User-Agent} of each of the player requests, in order. */
+        final List<String> playerUserAgents = new ArrayList<>();
+        /** The client version of each of the player requests, in order. */
+        final List<String> playerClientVersions = new ArrayList<>();
         int visitorRequests;
         /** The client of each of the visitorData requests, in order. */
         final List<String> visitorRequestClients = new ArrayList<>();
@@ -90,6 +95,9 @@ class YoutubePlayerClientChainTest {
                     .getString("hl");
             playerRequests.add(clientName);
             playerRequestLanguages.add(language);
+            playerUserAgents.add(request.headers().getOrDefault("User-Agent", List.of("")).get(0));
+            playerClientVersions.add(body.getObject("context").getObject("client")
+                    .getString("clientVersion"));
             if (playerFailures.containsKey(clientName + "|" + language)) {
                 throw playerFailures.get(clientName + "|" + language);
             }
@@ -126,6 +134,8 @@ class YoutubePlayerClientChainTest {
         youtube = new ScriptedYoutube();
         NewPipe.init(youtube);
         YoutubeStreamHelper.clearVisitorDataCache();
+        YoutubeStreamHelper.clearClientHealth();
+        YoutubeRemoteConfig.reset();
         health = new YoutubePlayerClientHealth(1, Duration.ofMinutes(10),
                 new AtomicLong()::get);
     }
@@ -373,6 +383,89 @@ class YoutubePlayerClientChainTest {
         assertInstanceOf(SignInConfirmNotBotException.class, result.failure());
         assertEquals(YoutubePlayerClient.VISIONOS, result.client());
         assertNotNull(result.playerResponse().getObject("playabilityStatus"));
+    }
+
+    // Remote config
+
+    @AfterEach
+    void resetRemoteConfig() {
+        YoutubeRemoteConfig.reset();
+        YoutubeStreamHelper.clearClientHealth();
+    }
+
+    @Test
+    void remoteConfigChangesWhichClientsAreUsedAndInWhichOrder() throws Exception {
+        scriptAll(ok());
+        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
+                + "{\"chain\":[\"ANDROID\",\"IOS\"]}}");
+
+        final PlayerResult result = YoutubeStreamHelper.getPlayerResponse(
+                ContentCountry.DEFAULT, Localization.DEFAULT, VIDEO_ID);
+
+        assertEquals(YoutubePlayerClient.ANDROID, result.client());
+        assertEquals(List.of("ANDROID"), youtube.playerRequests);
+    }
+
+    @Test
+    void clientWhichTheRemoteConfigDoesNotListIsNeverAsked() throws Exception {
+        scriptAll(botCheck());
+        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
+                + "{\"chain\":[\"IOS\",\"ANDROID\"]}}");
+
+        final PlayerResult result = YoutubeStreamHelper.getPlayerResponse(
+                ContentCountry.DEFAULT, Localization.DEFAULT, VIDEO_ID);
+
+        assertInstanceOf(SignInConfirmNotBotException.class, result.failure());
+        assertEquals(List.of("IOS", "ANDROID"), youtube.playerRequests);
+    }
+
+    @Test
+    void remoteConfigVersionAndUserAgentAreSentToYouTube() throws Exception {
+        scriptAll(ok());
+        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
+                + "{\"clients\":{\"VISIONOS\":{\"clientVersion\":\"1.09\","
+                + "\"userAgent\":\"Custom/1.09\"}}}}");
+
+        YoutubeStreamHelper.getPlayerResponse(ContentCountry.DEFAULT, Localization.DEFAULT,
+                VIDEO_ID);
+
+        assertEquals(List.of("1.09"), youtube.playerClientVersions);
+        assertEquals(List.of("Custom/1.09"), youtube.playerUserAgents);
+    }
+
+    @Test
+    void builtInVersionAndUserAgentAreSentWithoutRemoteConfig() throws Exception {
+        scriptAll(ok());
+
+        YoutubeStreamHelper.getPlayerResponse(ContentCountry.DEFAULT, Localization.DEFAULT,
+                VIDEO_ID);
+
+        assertEquals(List.of("1.04"), youtube.playerClientVersions);
+        assertEquals(List.of(YoutubePlayerClient.VISIONOS.getUserAgent(Localization.DEFAULT)),
+                youtube.playerUserAgents);
+    }
+
+    @Test
+    void applyingRemoteConfigGivesFailedClientsAnotherChance() throws Exception {
+        scriptAll(ok());
+        youtube.playerResponses.put("VISIONOS", botCheck());
+        // Three failures in a row, which is the threshold of the shared health
+        for (int i = 0; i < 3; i++) {
+            YoutubeStreamHelper.getPlayerResponse(ContentCountry.DEFAULT, Localization.DEFAULT,
+                    VIDEO_ID);
+        }
+        youtube.playerRequests.clear();
+        assertEquals(YoutubePlayerClient.IOS, YoutubeStreamHelper.getPlayerResponse(
+                ContentCountry.DEFAULT, Localization.DEFAULT, VIDEO_ID).client());
+        assertEquals(List.of("IOS"), youtube.playerRequests);
+
+        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1}");
+        youtube.playerRequests.clear();
+        YoutubeStreamHelper.getPlayerResponse(ContentCountry.DEFAULT, Localization.DEFAULT,
+                VIDEO_ID);
+
+        // VISIONOS, which was tried last, is first again
+        assertEquals("VISIONOS", youtube.playerRequests.get(0));
     }
 
     // Other languages: the refusals are worded in the language of the request

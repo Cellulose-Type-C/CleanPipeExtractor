@@ -10,6 +10,7 @@ import org.schabi.newpipe.extractor.channel.ChannelExtractor;
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor;
 import org.schabi.newpipe.extractor.comments.CommentsExtractor;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
+import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.feed.FeedExtractor;
 import org.schabi.newpipe.extractor.kiosk.KioskList;
 import org.schabi.newpipe.extractor.linkhandler.LinkHandler;
@@ -281,6 +282,34 @@ public class YoutubeService extends StreamingService {
      */
     public void warmUp() throws IOException, ExtractionException {
         YoutubeStreamHelper.warmUp(getLocalization(), getContentCountry());
+    }
+
+    /**
+     * Makes the extractor use values which were published after it was released, such as the
+     * version which a player client claims to be, or which clients are used. See
+     * {@link YoutubeRemoteConfig} for what the document says.
+     *
+     * <p>
+     * The extractor does not download the document, the application does. It should apply the last
+     * valid one it has kept as soon as it starts, then try to fetch a newer one and keep that if
+     * this method returns {@code true}.
+     * </p>
+     *
+     * @param json the document
+     * @return {@code true} if it is now in use, {@code false} if it is valid but not newer than
+     * the one in use
+     * @throws ParsingException if the document is not valid, in which case nothing changes
+     */
+    public boolean applyRemoteConfig(@Nonnull final String json) throws ParsingException {
+        return YoutubeRemoteConfig.apply(json);
+    }
+
+    /**
+     * @return the revision of the document of {@link #applyRemoteConfig(String)} which is in use,
+     * or {@code -1} if there is none
+     */
+    public int getRemoteConfigRevision() {
+        return YoutubeRemoteConfig.getAppliedRevision();
     }
 
     /*//////////////////////////////////////////////////////////////////////////

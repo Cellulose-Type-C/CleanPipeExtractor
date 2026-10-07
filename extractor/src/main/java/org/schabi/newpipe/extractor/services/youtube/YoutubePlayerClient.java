@@ -6,15 +6,25 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiFunction;
 import java.util.function.Function;
-import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.ANDROID_USER_AGENT;
-import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.ANDROID_VR_USER_AGENT;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.ANDROID_CLIENT_VERSION;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.ANDROID_OS_VERSION;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.ANDROID_SDK_VERSION;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.ANDROID_VR_BUILD;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.ANDROID_VR_CLIENT_VERSION;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.ANDROID_VR_DEVICE_MODEL;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.ANDROID_VR_OS_VERSION;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.ANDROID_VR_SDK_VERSION;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.IOS_CLIENT_VERSION;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.IOS_DEVICE_MODEL;
-import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.IOS_USER_AGENT_OS_VERSION;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.IOS_OS_VERSION;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.VISIONOS_CLIENT_VERSION;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.VISIONOS_DEVICE_MODEL;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.VISIONOS_VERSION;
 
 /**
  * The InnerTube clients which can be asked for the {@code player} response of a video, and from
@@ -28,9 +38,15 @@ import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.IOS
  * </p>
  *
  * <p>
- * The order of {@link #DEFAULT_CHAIN} is the order in which they are tried. A client is only
- * replaced by the next one when it fails in a way which another client might not, see
+ * The order of {@link #DEFAULT_CHAIN} is the order in which they are tried, unless a
+ * {@link YoutubeRemoteConfig} says otherwise, see {@link #getChain()}. A client is only replaced by
+ * the next one when it fails in a way which another client might not, see
  * {@link YoutubeStreamHelper#getPlayerResponse}.
+ * </p>
+ *
+ * <p>
+ * What is sent for a client, such as its version, can also be replaced by a
+ * {@link YoutubeRemoteConfig}, as YouTube eventually refuses the versions of old apps.
  * </p>
  */
 public enum YoutubePlayerClient {
@@ -39,31 +55,48 @@ public enum YoutubePlayerClient {
      * The visionOS app. Its streams are the best ones: no throttling, and an HLS manifest for
      * live streams. It does not return muxed streams.
      */
-    VISIONOS(ClientsConstants.VISIONOS_CLIENT_NAME, InnertubeClientRequestInfo::ofVisionOsClient,
-            YoutubeParsingHelper::getVisionOsUserAgent, true),
+    VISIONOS(ClientsConstants.VISIONOS_CLIENT_NAME,
+            new YoutubeClientProfile(VISIONOS_CLIENT_VERSION, VISIONOS_DEVICE_MODEL,
+                    VISIONOS_VERSION, -1, null, true),
+            InnertubeClientRequestInfo::ofVisionOsClient,
+            (profile, localization) -> "com.google.visionos.youtube/" + profile.clientVersion()
+                    + "(" + profile.deviceModel() + "; U; CPU visionOS "
+                    + underscored(profile.osVersion()) + " like Mac OS X; "
+                    + (localization != null ? localization : Localization.DEFAULT).getCountryCode()
+                    + ")"),
 
     /**
      * The iOS app. It returns an HLS manifest for live streams like the visionOS one.
      */
-    IOS(ClientsConstants.IOS_CLIENT_NAME, InnertubeClientRequestInfo::ofIosClient,
-            localization -> "com.google.ios.youtube/" + IOS_CLIENT_VERSION + " ("
-                    + IOS_DEVICE_MODEL + "; U; CPU iOS " + IOS_USER_AGENT_OS_VERSION
-                    + " like Mac OS X;)",
-            true),
+    IOS(ClientsConstants.IOS_CLIENT_NAME,
+            new YoutubeClientProfile(IOS_CLIENT_VERSION, IOS_DEVICE_MODEL, IOS_OS_VERSION, -1,
+                    null, true),
+            InnertubeClientRequestInfo::ofIosClient,
+            (profile, localization) -> "com.google.ios.youtube/" + profile.clientVersion() + " ("
+                    + profile.deviceModel() + "; U; CPU iOS " + underscored(profile.osVersion())
+                    + " like Mac OS X;)"),
 
     /**
      * The Android app on a VR headset. It is the fallback with the fewest restrictions on
      * videos, but its muxed streams are refused by the servers (HTTP 403), so they are dropped.
      */
     ANDROID_VR(ClientsConstants.ANDROID_VR_CLIENT_NAME,
+            new YoutubeClientProfile(ANDROID_VR_CLIENT_VERSION, ANDROID_VR_DEVICE_MODEL,
+                    ANDROID_VR_OS_VERSION, ANDROID_VR_SDK_VERSION, null, false),
             InnertubeClientRequestInfo::ofAndroidVrClient,
-            localization -> ANDROID_VR_USER_AGENT, false),
+            (profile, localization) -> "com.google.android.apps.youtube.vr.oculus/"
+                    + profile.clientVersion() + " (Linux; U; Android " + profile.osVersion()
+                    + "; " + ANDROID_VR_BUILD + ") gzip"),
 
     /**
      * The Android app. It does not return an HLS manifest, so it cannot play live streams.
      */
-    ANDROID(ClientsConstants.ANDROID_CLIENT_NAME, InnertubeClientRequestInfo::ofAndroidClient,
-            localization -> ANDROID_USER_AGENT, true);
+    ANDROID(ClientsConstants.ANDROID_CLIENT_NAME,
+            new YoutubeClientProfile(ANDROID_CLIENT_VERSION, null, ANDROID_OS_VERSION,
+                    ANDROID_SDK_VERSION, null, true),
+            InnertubeClientRequestInfo::ofAndroidClient,
+            (profile, localization) -> "com.google.android.youtube/" + profile.clientVersion()
+                    + " (Linux; U; Android " + profile.osVersion() + ") gzip");
 
     /**
      * The clients in the order in which they are tried.
@@ -71,28 +104,63 @@ public enum YoutubePlayerClient {
     public static final List<YoutubePlayerClient> DEFAULT_CHAIN =
             List.of(VISIONOS, IOS, ANDROID_VR, ANDROID);
 
+    /**
+     * The first three numbers of the version of a system, which is how it is written in a
+     * {@code User-Agent}: {@code 18.3.2.22D82} is {@code 18_3_2}.
+     */
+    private static final Pattern LEADING_VERSION_NUMBERS = Pattern.compile("\\d+(?:\\.\\d+){0,2}");
+
     @Nonnull
     private final String clientName;
     @Nonnull
-    private final Supplier<InnertubeClientRequestInfo> requestInfoFactory;
+    private final YoutubeClientProfile defaultProfile;
     @Nonnull
-    private final Function<Localization, String> userAgentFactory;
-    private final boolean muxedFormatsUsable;
+    private final Function<YoutubeClientProfile, InnertubeClientRequestInfo> requestInfoFactory;
+    @Nonnull
+    private final BiFunction<YoutubeClientProfile, Localization, String> userAgentFactory;
     @Nonnull
     private final Pattern streamingUrlPattern;
 
-    YoutubePlayerClient(@Nonnull final String clientName,
-                        @Nonnull final Supplier<InnertubeClientRequestInfo> requestInfoFactory,
-                        @Nonnull final Function<Localization, String> userAgentFactory,
-                        final boolean muxedFormatsUsable) {
+    YoutubePlayerClient(
+            @Nonnull final String clientName,
+            @Nonnull final YoutubeClientProfile defaultProfile,
+            @Nonnull final Function<YoutubeClientProfile, InnertubeClientRequestInfo>
+                    requestInfoFactory,
+            @Nonnull final BiFunction<YoutubeClientProfile, Localization, String>
+                    userAgentFactory) {
         this.clientName = clientName;
+        this.defaultProfile = defaultProfile;
         this.requestInfoFactory = requestInfoFactory;
         this.userAgentFactory = userAgentFactory;
-        this.muxedFormatsUsable = muxedFormatsUsable;
         // The client name is in the "c" parameter of its streaming URLs, which can be followed by
         // other parameters. "ANDROID" must not match the "ANDROID_VR" ones.
         this.streamingUrlPattern = Pattern.compile("[?&]c=" + Pattern.quote(clientName)
                 + "(?:&|$)");
+    }
+
+    @Nonnull
+    private static String underscored(@Nonnull final String osVersion) {
+        final Matcher matcher = LEADING_VERSION_NUMBERS.matcher(osVersion);
+        return (matcher.lookingAt() ? matcher.group() : osVersion).replace('.', '_');
+    }
+
+    /**
+     * @return the clients to request streams from, in the order in which they are tried
+     */
+    @Nonnull
+    public static List<YoutubePlayerClient> getChain() {
+        return YoutubeRemoteConfig.current().getChain().orElse(DEFAULT_CHAIN);
+    }
+
+    /**
+     * @return what describes this client to YouTube: the built-in values, with those which a
+     * {@link YoutubeRemoteConfig} replaces
+     */
+    @Nonnull
+    YoutubeClientProfile getProfile() {
+        return YoutubeRemoteConfig.current().getOverride(this)
+                .map(defaultProfile::with)
+                .orElse(defaultProfile);
     }
 
     /**
@@ -110,7 +178,9 @@ public enum YoutubePlayerClient {
      */
     @Nonnull
     public String getUserAgent(@Nullable final Localization localization) {
-        return userAgentFactory.apply(localization);
+        final YoutubeClientProfile profile = getProfile();
+        return profile.userAgent() != null ? profile.userAgent()
+                : userAgentFactory.apply(profile, localization);
     }
 
     /**
@@ -118,7 +188,7 @@ public enum YoutubePlayerClient {
      */
     @Nonnull
     InnertubeClientRequestInfo createRequestInfo() {
-        return requestInfoFactory.get();
+        return requestInfoFactory.apply(getProfile());
     }
 
     /**
@@ -126,7 +196,7 @@ public enum YoutubePlayerClient {
      * which is not the case if YouTube returns them but refuses to serve them
      */
     boolean areMuxedFormatsUsable() {
-        return muxedFormatsUsable;
+        return getProfile().muxedFormatsUsable();
     }
 
     /**
