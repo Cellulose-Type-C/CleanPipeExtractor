@@ -70,6 +70,17 @@ abstract class YoutubeChartsBaseKioskExtractor extends KioskExtractor<StreamInfo
             "https://charts.youtube.com/youtubei/v1/browse?alt=json&"
                     + DISABLE_PRETTY_PRINT_PARAMETER;
 
+    /**
+     * YouTube Charts answers {@code 429 Resource has been exhausted} to the requests of a browser
+     * which is too old (Chrome before 145 and Firefox before 150 as of October 2026, and to any
+     * other client), whatever the rate of the requests is. This is why the requests to it do not
+     * use the {@code User-Agent} of the {@link Downloader}, which is the one of a Firefox ESR
+     * older than that. It has to be raised when the requests fail again with that error.
+     */
+    protected static final String YT_CHARTS_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                    + "Chrome/152.0.0.0 Safari/537.36";
+
     protected final String chartType;
     protected JsonObject browseResponse;
 
@@ -102,6 +113,7 @@ abstract class YoutubeChartsBaseKioskExtractor extends KioskExtractor<StreamInfo
         final var headers = new HashMap<>(getOriginReferrerHeaders("https://charts.youtube.com"));
         headers.putAll(getClientHeaders(innertubeClientRequestInfo.clientInfo.clientId,
                 innertubeClientRequestInfo.clientInfo.clientVersion));
+        headers.put("User-Agent", List.of(YT_CHARTS_USER_AGENT));
 
         browseResponse = JsonUtils.toJsonObject(getValidJsonResponseBody(
                 getDownloader().postWithContentTypeJson(
