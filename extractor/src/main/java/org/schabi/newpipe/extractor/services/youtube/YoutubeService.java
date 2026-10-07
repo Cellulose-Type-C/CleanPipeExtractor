@@ -28,6 +28,7 @@ import org.schabi.newpipe.extractor.playlist.PlaylistExtractor;
 import org.schabi.newpipe.extractor.search.SearchExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeBrowseChannelsExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeChannelExtractor;
+import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeChannelSearchExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeChannelTabExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeCommentsExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeFeedExtractor;
@@ -140,6 +141,10 @@ public class YoutubeService extends StreamingService {
     public ChannelTabExtractor getChannelTabExtractor(final ListLinkHandler linkHandler) {
         if (linkHandler instanceof ReadyChannelTabListLinkHandler) {
             return ((ReadyChannelTabListLinkHandler) linkHandler).getChannelTabExtractor(this);
+        } else if (!linkHandler.getContentFilters().isEmpty()
+                && YoutubeChannelTabLinkHandlerFactory.SEARCH_TAB.equals(
+                        linkHandler.getContentFilters().get(0))) {
+            return new YoutubeChannelSearchExtractor(this, linkHandler);
         } else {
             return new YoutubeChannelTabExtractor(this, linkHandler);
         }

@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.util.List;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 public class ChannelInfo extends Info {
 
@@ -130,7 +131,35 @@ public class ChannelInfo extends Info {
             info.addError(e);
         }
 
+        try {
+            info.setHandle(extractor.getHandle());
+        } catch (final Exception e) {
+            info.addError(e);
+        }
+
+        try {
+            info.setVideoCount(extractor.getVideoCount());
+        } catch (final Exception e) {
+            info.addError(e);
+        }
+
         return info;
+    }
+
+    /**
+     * Get what the "About" of a channel tells, which is a request more than the information of
+     * the channel.
+     *
+     * @param service the service of the channel
+     * @param url     the address of the channel
+     * @return what the About tells, or {@code null} if the service has no About for the channel
+     */
+    @Nullable
+    public static ChannelAbout getAbout(final StreamingService service, final String url)
+            throws IOException, ExtractionException {
+        final ChannelExtractor extractor = service.getChannelExtractor(url);
+        extractor.fetchPage();
+        return extractor.getAbout();
     }
 
     private String parentChannelName;
@@ -148,6 +177,9 @@ public class ChannelInfo extends Info {
     private boolean verified;
     private List<ListLinkHandler> tabs = List.of();
     private List<String> tags = List.of();
+    @Nullable
+    private String handle;
+    private long videoCount = ChannelExtractor.UNKNOWN_VIDEO_COUNT;
 
     public String getParentChannelName() {
         return parentChannelName;
@@ -248,5 +280,31 @@ public class ChannelInfo extends Info {
 
     public void setTags(@Nonnull final List<String> tags) {
         this.tags = tags;
+    }
+
+    /**
+     * @return the handle of the channel with its {@code @}, such as {@code @MrBeast}, or
+     * {@code null} if it has none or it is not known
+     */
+    @Nullable
+    public String getHandle() {
+        return handle;
+    }
+
+    public void setHandle(@Nullable final String handle) {
+        this.handle = handle;
+    }
+
+    /**
+     * @return the number of videos as the page of the channel says it, which can be rounded, or
+     * {@link ChannelExtractor#UNKNOWN_VIDEO_COUNT}. See
+     * {@link #getAbout(StreamingService, String)} for the exact one.
+     */
+    public long getVideoCount() {
+        return videoCount;
+    }
+
+    public void setVideoCount(final long videoCount) {
+        this.videoCount = videoCount;
     }
 }

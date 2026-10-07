@@ -1,5 +1,6 @@
 package org.schabi.newpipe.extractor.services.youtube.extractors;
 
+import com.grack.nanojson.JsonArray;
 import com.grack.nanojson.JsonObject;
 import org.schabi.newpipe.extractor.Image;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
@@ -28,6 +29,11 @@ abstract class YoutubeBaseShowInfoItemExtractor implements PlaylistInfoItemExtra
 
     @Override
     public String getName() throws ParsingException {
+        // The title is a string in the grids of the tabs of a channel, and a text object in its
+        // search results
+        if (showRenderer.get("title") instanceof JsonObject) {
+            return getTextFromObject(showRenderer.getObject("title"));
+        }
         return showRenderer.getString("title");
     }
 
@@ -43,14 +49,31 @@ abstract class YoutubeBaseShowInfoItemExtractor implements PlaylistInfoItemExtra
                 .getObject("showCustomThumbnailRenderer"));
     }
 
+    /**
+     * The overlay of the thumbnail which says how many videos the show has, which is in an object
+     * in the grids of the tabs of a channel, and in the array of the overlays in its search
+     * results.
+     */
+    @Nonnull
+    private JsonObject getBottomPanelOverlay() {
+        final Object overlays = showRenderer.get(THUMBNAIL_OVERLAYS);
+        if (overlays instanceof JsonArray) {
+            return ((JsonArray) overlays).streamAsJsonObjects()
+                    .map(overlay -> overlay.getObject("thumbnailOverlayBottomPanelRenderer"))
+                    .filter(overlay -> !overlay.isEmpty())
+                    .findFirst()
+                    .orElse(new JsonObject());
+        }
+        return showRenderer.getObject(THUMBNAIL_OVERLAYS)
+                .getObject("thumbnailOverlayBottomPanelRenderer");
+    }
+
     @Override
     public long getStreamCount() throws ParsingException {
         // The stream count should be always returned in the first text object for English
         // localizations, but the complete text is parsed for reliability purposes
         final String streamCountText = getTextFromObject(
-                showRenderer.getObject(THUMBNAIL_OVERLAYS)
-                        .getObject("thumbnailOverlayBottomPanelRenderer")
-                        .getObject("text"));
+                getBottomPanelOverlay().getObject("text"));
         if (streamCountText == null) {
             throw new ParsingException("Could not get stream count");
         }

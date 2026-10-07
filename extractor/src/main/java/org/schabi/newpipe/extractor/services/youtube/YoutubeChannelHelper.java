@@ -178,16 +178,39 @@ public final class YoutubeChannelHelper {
                                                          @Nonnull final Localization localization,
                                                          @Nonnull final ContentCountry country)
             throws ExtractionException, IOException {
+        return getChannelResponse(channelId, parameters, null, localization, country);
+    }
+
+    /**
+     * Get the response of a channel page, which has the search of the channel if a query is given.
+     *
+     * @param channelId    the ID of the channel, which can be redirected to the ID of another one
+     * @param parameters   the parameters of the tab to get
+     * @param query        the text to search for in the channel, for the tab of the search, or
+     *                     {@code null}
+     * @param localization the localization to get the response with
+     * @param country      the content country to get the response with
+     * @return the response and the ID of the channel after the redirections
+     */
+    @Nonnull
+    public static ChannelResponseData getChannelResponse(@Nonnull final String channelId,
+                                                         @Nonnull final String parameters,
+                                                         @Nullable final String query,
+                                                         @Nonnull final Localization localization,
+                                                         @Nonnull final ContentCountry country)
+            throws ExtractionException, IOException {
         String id = channelId;
         JsonObject ajaxJson = null;
 
         int level = 0;
         while (level < 3) {
-            final byte[] body = JsonWriter.string(prepareDesktopJsonBuilder(
-                                    localization, country)
-                            .value(BROWSE_ID, id)
-                            .value("params", parameters)
-                            .done())
+            final var bodyBuilder = prepareDesktopJsonBuilder(localization, country)
+                    .value(BROWSE_ID, id)
+                    .value("params", parameters);
+            if (query != null) {
+                bodyBuilder.value("query", query);
+            }
+            final byte[] body = JsonWriter.string(bodyBuilder.done())
                     .getBytes(StandardCharsets.UTF_8);
 
             final JsonObject jsonResponse = getJsonPostResponse(

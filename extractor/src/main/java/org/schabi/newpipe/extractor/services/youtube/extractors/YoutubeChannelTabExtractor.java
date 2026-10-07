@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeChannelHelper.getChannelResponse;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeChannelHelper.resolveChannelId;
@@ -48,6 +49,12 @@ public class YoutubeChannelTabExtractor extends ChannelTabExtractor {
 
     private JsonObject jsonResponse;
     private String channelId;
+    /**
+     * The first items of the tab in the order which was asked for, or {@code null} if it is the
+     * order of YouTube by default.
+     */
+    @Nullable
+    private JsonArray sortedItems;
 
     public YoutubeChannelTabExtractor(final StreamingService service,
                                       final ListLinkHandler linkHandler) {
@@ -82,14 +89,97 @@ public class YoutubeChannelTabExtractor extends ChannelTabExtractor {
             ExtractionException {
         final String channelIdFromId = resolveChannelId(super.getId());
 
-        final String params = getChannelTabsParameters();
-
-        final YoutubeChannelHelper.ChannelResponseData data = getChannelResponse(channelIdFromId,
-                params, getExtractorLocalization(), getExtractorContentCountry());
+        final YoutubeChannelHelper.ChannelResponseData data =
+                requestChannelResponse(channelIdFromId);
 
         jsonResponse = data.jsonResponse;
         channelHeader = YoutubeChannelHelper.getChannelHeader(jsonResponse);
         channelId = data.channelId;
+        sortedItems = fetchSortedItems();
+    }
+
+    /**
+     * Gets the page of the tab, which is a hook for the tabs which are not got with only their
+     * parameters.
+     *
+     * @param resolvedChannelId the ID of the channel
+     * @return the response of YouTube
+     */
+    @Nonnull
+    protected YoutubeChannelHelper.ChannelResponseData requestChannelResponse(
+            @Nonnull final String resolvedChannelId) throws IOException, ExtractionException {
+        return getChannelResponse(resolvedChannelId, getChannelTabsParameters(),
+                getExtractorLocalization(), getExtractorContentCountry());
+    }
+
+    /**
+     * Asks YouTube for the items of the tab in the order of the sort filter of the link handler,
+     * which is what it does when one of the chips above the list is selected.
+     *
+     * @return the first items in that order, or {@code null} if the order is the default one
+     * @throws ParsingException if the tab can't be sorted, which is the case for the tabs which
+     *                          have no chips and for the channels which have too few items
+     */
+    @Nullable
+    protected JsonArray fetchSortedItems() throws IOException, ExtractionException {
+        final int chipIndex = YoutubeChannelTabLinkHandlerFactory.getSortChipIndex(
+                getLinkHandler().getSortFilter());
+        if (chipIndex == 0) {
+            return null;
+        }
+
+        final String token = getTabData()
+                .flatMap(tab -> findSortChipToken(tab, chipIndex))
+                .orElseThrow(() -> new ParsingException(
+                        "The tab " + getName() + " can't be sorted as " + getSortFilterName()));
+
+        final byte[] body = JsonWriter.string(prepareDesktopJsonBuilder(
+                        getExtractorLocalization(), getExtractorContentCountry())
+                        .value("continuation", token)
+                        .done())
+                .getBytes(StandardCharsets.UTF_8);
+        return findReloadedItems(getJsonPostResponse(
+                "browse", body, getExtractorLocalization()))
+                .orElseThrow(() -> new ParsingException(
+                        "YouTube gave no items sorted as " + getSortFilterName()));
+    }
+
+    private String getSortFilterName() {
+        return getLinkHandler().getSortFilter();
+    }
+
+    /**
+     * @param tabRenderer the tab as YouTube describes it
+     * @param chipIndex   the position of the chip, which is 1 for Popular and 2 for Oldest
+     * @return the token to ask for the items of that chip
+     */
+    @Nonnull
+    static Optional<String> findSortChipToken(@Nonnull final JsonObject tabRenderer,
+                                              final int chipIndex) {
+        final JsonArray chips = tabRenderer.getObject("content").getObject("richGridRenderer")
+                .getObject("header").getObject("chipBarViewModel").getArray("chips");
+        if (chipIndex < 0 || chipIndex >= chips.size()) {
+            return Optional.empty();
+        }
+
+        return Optional.ofNullable(chips.getObject(chipIndex).getObject("chipViewModel")
+                        .getObject("tapCommand").getObject("innertubeCommand")
+                        .getObject("continuationCommand").getString("token"))
+                .filter(token -> !token.isEmpty());
+    }
+
+    /**
+     * @param response the answer to the token of a chip
+     * @return the items which replace the ones of the list, which are the ones of its body
+     */
+    @Nonnull
+    static Optional<JsonArray> findReloadedItems(@Nonnull final JsonObject response) {
+        return response.getArray("onResponseReceivedActions").streamAsJsonObjects()
+                .map(action -> action.getObject("reloadContinuationItemsCommand"))
+                .filter(reload -> "RELOAD_CONTINUATION_SLOT_BODY".equals(reload.getString("slot")))
+                .map(reload -> reload.getArray("continuationItems"))
+                .filter(items -> !items.isEmpty())
+                .findFirst();
     }
 
     @Nonnull
@@ -144,6 +234,10 @@ public class YoutubeChannelTabExtractor extends ChannelTabExtractor {
                             .getArray("contents");
                 }
             }
+        }
+
+        if (sortedItems != null) {
+            items = sortedItems;
         }
 
         final VerifiedStatus verifiedStatus;
@@ -203,27 +297,37 @@ public class YoutubeChannelTabExtractor extends ChannelTabExtractor {
     Optional<JsonObject> getTabData() {
         final String urlSuffix = YoutubeChannelTabLinkHandlerFactory.getUrlSuffix(getName());
 
-        return jsonResponse.getObject("contents")
-                .getObject("twoColumnBrowseResultsRenderer")
-                .getArray("tabs")
-                .streamAsJsonObjects()
-                .filter(tab -> tab.has("tabRenderer"))
-                .map(tab -> tab.getObject("tabRenderer"))
+        return getResponseTabs()
                 .filter(tabRenderer -> tabRenderer.getObject("endpoint")
                         .getObject("commandMetadata").getObject("webCommandMetadata")
                         .getString("url", "").endsWith(urlSuffix))
                 .findFirst()
-                // Check if tab has no content
-                .filter(tabRenderer -> {
-                    final JsonArray tabContents = tabRenderer.getObject("content")
-                            .getObject("sectionListRenderer")
-                            .getArray("contents")
-                            .getObject(0)
-                            .getObject("itemSectionRenderer")
-                            .getArray("contents");
-                    return tabContents.size() != 1
-                            || !tabContents.getObject(0).has("messageRenderer");
-                });
+                .filter(YoutubeChannelTabExtractor::hasContent);
+    }
+
+    /**
+     * @return the tabs of the response, whether YouTube describes them as a tab or as one which
+     * expands, which it does for the one of the search when it is selected
+     */
+    Stream<JsonObject> getResponseTabs() {
+        return jsonResponse.getObject("contents")
+                .getObject("twoColumnBrowseResultsRenderer")
+                .getArray("tabs")
+                .streamAsJsonObjects()
+                .map(tab -> tab.has("tabRenderer")
+                        ? tab.getObject("tabRenderer") : tab.getObject("expandableTabRenderer"))
+                .filter(tab -> !tab.isEmpty());
+    }
+
+    /** @return whether a tab has anything, and not only a message which says it has not */
+    static boolean hasContent(@Nonnull final JsonObject tabRenderer) {
+        final JsonArray tabContents = tabRenderer.getObject("content")
+                .getObject("sectionListRenderer")
+                .getArray("contents")
+                .getObject(0)
+                .getObject("itemSectionRenderer")
+                .getArray("contents");
+        return tabContents.size() != 1 || !tabContents.getObject(0).has("messageRenderer");
     }
 
     private Optional<JsonObject> collectItemsFrom(@Nonnull final MultiInfoItemsCollector collector,
@@ -291,9 +395,19 @@ public class YoutubeChannelTabExtractor extends ChannelTabExtractor {
                 commitLockup(collector, channelVerifiedStatus, channelName, channelUrl,
                         timeAgoParser, richItem);
             }
+        } else if (item.has("videoRenderer")) {
+            // The results of the search in the channel are not in a grid
+            commitVideo(collector, timeAgoParser, item.getObject("videoRenderer"),
+                    channelVerifiedStatus, channelName, channelUrl);
+        } else if (item.has("playlistRenderer")) {
+            commitPlaylist(collector, item.getObject("playlistRenderer"),
+                    channelVerifiedStatus, channelName, channelUrl);
         } else if (item.has("gridVideoRenderer")) {
             commitVideo(collector, timeAgoParser, item.getObject("gridVideoRenderer"),
                     channelVerifiedStatus, channelName, channelUrl);
+        } else if (item.has("showRenderer")) {
+            collector.commit(new YoutubeShowRendererInfoItemExtractor(
+                    item.getObject("showRenderer")));
         } else if (item.has("gridPlaylistRenderer")) {
             commitPlaylist(collector, item.getObject("gridPlaylistRenderer"),
                     channelVerifiedStatus, channelName, channelUrl);

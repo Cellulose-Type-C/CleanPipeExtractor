@@ -23,15 +23,19 @@ package org.schabi.newpipe.extractor.channel;
 import org.schabi.newpipe.extractor.Extractor;
 import org.schabi.newpipe.extractor.Image;
 import org.schabi.newpipe.extractor.StreamingService;
+import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+import java.io.IOException;
 import java.util.List;
 
 public abstract class ChannelExtractor extends Extractor {
 
     public static final long UNKNOWN_SUBSCRIBER_COUNT = -1;
+    public static final long UNKNOWN_VIDEO_COUNT = -1;
 
     protected ChannelExtractor(final StreamingService service, final ListLinkHandler linkHandler) {
         super(service, linkHandler);
@@ -54,5 +58,38 @@ public abstract class ChannelExtractor extends Extractor {
     @Nonnull
     public List<String> getTags() throws ParsingException {
         return List.of();
+    }
+
+    /**
+     * The handle of the channel, which is the name which it is known by and which people look
+     * for, such as {@code @MrBeast}, with the {@code @}.
+     *
+     * @return the handle, or {@code null} if the service has none or does not tell it
+     */
+    @Nullable
+    public String getHandle() throws ParsingException {
+        return null;
+    }
+
+    /**
+     * The number of videos of the channel as the page of the channel says it, which a service may
+     * round, for instance to "1k". {@link #getAbout()} has the exact number.
+     *
+     * @return the number of videos, or {@link #UNKNOWN_VIDEO_COUNT} if it is not known
+     */
+    public long getVideoCount() throws ParsingException {
+        return UNKNOWN_VIDEO_COUNT;
+    }
+
+    /**
+     * What the "About" of the channel tells. It needs a request of its own, so it is not part of
+     * the information which is extracted with the page of the channel.
+     *
+     * @return what the About tells, or {@code null} if the service has no such thing for the
+     * channel
+     */
+    @Nullable
+    public ChannelAbout getAbout() throws IOException, ExtractionException {
+        return null;
     }
 }

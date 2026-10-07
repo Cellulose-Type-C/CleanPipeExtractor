@@ -22,13 +22,17 @@ package org.schabi.newpipe.extractor.services.youtube.extractors;
 
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeChannelHelper.getChannelResponse;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeChannelHelper.resolveChannelId;
+import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getJsonPostResponse;
 import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getTextFromObject;
+import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.prepareDesktopJsonBuilder;
 
 import com.grack.nanojson.JsonArray;
 import com.grack.nanojson.JsonObject;
+import com.grack.nanojson.JsonWriter;
 
 import org.schabi.newpipe.extractor.Image;
 import org.schabi.newpipe.extractor.StreamingService;
+import org.schabi.newpipe.extractor.channel.ChannelAbout;
 import org.schabi.newpipe.extractor.channel.ChannelExtractor;
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs;
 import org.schabi.newpipe.extractor.downloader.Downloader;
@@ -36,6 +40,7 @@ import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler;
 import org.schabi.newpipe.extractor.linkhandler.ReadyChannelTabListLinkHandler;
+import org.schabi.newpipe.extractor.services.youtube.YoutubeChannelAboutHelper;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeChannelHelper;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeChannelHelper.ChannelHeader;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeChannelHelper.ChannelHeader.HeaderType;
@@ -46,10 +51,13 @@ import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeChannelT
 import org.schabi.newpipe.extractor.utils.Utils;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -70,6 +78,9 @@ public class YoutubeChannelExtractor extends ChannelExtractor {
     private static final String THUMBNAILS = "thumbnails";
     private static final String SOURCES = "sources";
     private static final String BANNER = "banner";
+    /** A count which the page rounds, such as "1.2K". */
+    private static final Pattern ROUNDED_COUNT =
+            Pattern.compile("\\d+([.,]\\d+)?\\s?[KMBkmb]\\b");
 
     private JsonObject jsonResponse;
 
@@ -501,5 +512,138 @@ public class YoutubeChannelExtractor extends ChannelExtractor {
                 .filter(String.class::isInstance)
                 .map(String.class::cast)
                 .collect(Collectors.toUnmodifiableList());
+    }
+
+    @Nullable
+    @Override
+    public String getHandle() throws ParsingException {
+        assertPageFetched();
+        if (channelAgeGateRenderer != null) {
+            return null;
+        }
+
+        if (channelHeader != null) {
+            if (channelHeader.headerType == HeaderType.PAGE) {
+                for (final String text : getMetadataTexts(channelHeader.json)) {
+                    if (isHandle(text)) {
+                        return text;
+                    }
+                }
+            } else if (channelHeader.headerType == HeaderType.C4_TABBED) {
+                final String text = getTextFromObject(
+                        channelHeader.json.getObject("channelHandleText"));
+                if (isHandle(text)) {
+                    return text;
+                }
+            }
+        }
+
+        // The address of the channel, which is "http://www.youtube.com/@MrBeast"
+        final String vanityUrl = jsonResponse.getObject(METADATA)
+                .getObject("channelMetadataRenderer").getString("vanityChannelUrl", "");
+        final String lastSegment = vanityUrl.substring(vanityUrl.lastIndexOf('/') + 1);
+        return isHandle(lastSegment) ? lastSegment : null;
+    }
+
+    private static boolean isHandle(@Nullable final String text) {
+        return text != null && text.length() > 1 && text.charAt(0) == '@'
+                && text.indexOf(' ') < 0;
+    }
+
+    /**
+     * @param header a header of the type {@link HeaderType#PAGE}
+     * @return the texts of the rows of the metadata under the name of the channel, which are its
+     * handle, its number of subscribers and its number of videos, in the order of the page
+     */
+    @Nonnull
+    private static List<String> getMetadataTexts(@Nonnull final JsonObject header) {
+        final List<String> texts = new ArrayList<>();
+        header.getObject(CONTENT).getObject(PAGE_HEADER_VIEW_MODEL).getObject(METADATA)
+                .getObject("contentMetadataViewModel").getArray("metadataRows")
+                .streamAsJsonObjects()
+                .flatMap(row -> row.getArray("metadataParts").streamAsJsonObjects())
+                .forEachOrdered(part -> {
+                    final String text = part.getObject("text").getString(CONTENT);
+                    if (text != null) {
+                        texts.add(text);
+                    }
+                });
+        return texts;
+    }
+
+    @Override
+    public long getVideoCount() throws ParsingException {
+        assertPageFetched();
+        if (channelAgeGateRenderer != null || channelHeader == null) {
+            return UNKNOWN_VIDEO_COUNT;
+        }
+
+        if (channelHeader.headerType == HeaderType.C4_TABBED) {
+            return parseVideoCount(getTextFromObject(
+                    channelHeader.json.getObject("videosCountText")));
+        }
+
+        if (channelHeader.headerType == HeaderType.PAGE) {
+            // The subscribers and the videos are on the same row, in this order, as the
+            // subscriber count is
+            final JsonArray rows = channelHeader.json.getObject(CONTENT)
+                    .getObject(PAGE_HEADER_VIEW_MODEL).getObject(METADATA)
+                    .getObject("contentMetadataViewModel").getArray("metadataRows");
+            final JsonArray parts = rows.getObject(Math.max(0, rows.size() - 1))
+                    .getArray("metadataParts");
+            if (parts.size() >= 2) {
+                return parseVideoCount(parts.getObject(1).getObject("text")
+                        .getString(CONTENT));
+            }
+        }
+
+        return UNKNOWN_VIDEO_COUNT;
+    }
+
+    /**
+     * @param text a count as the page says it: "386 videos", "1,005 videos" or "1.2K videos"
+     * @return the count, or {@link #UNKNOWN_VIDEO_COUNT} if there is none in the text
+     */
+    static long parseVideoCount(@Nullable final String text) throws ParsingException {
+        if (text == null) {
+            return UNKNOWN_VIDEO_COUNT;
+        }
+
+        try {
+            if (ROUNDED_COUNT.matcher(text).find()) {
+                return Utils.mixedNumberWordToLong(text);
+            }
+
+            final String digits = Utils.removeNonDigitCharacters(text);
+            return digits.isEmpty() || digits.length() > 18
+                    ? UNKNOWN_VIDEO_COUNT : Long.parseLong(digits);
+        } catch (final NumberFormatException e) {
+            throw new ParsingException("Could not get the number of videos", e);
+        }
+    }
+
+    @Nullable
+    @Override
+    public ChannelAbout getAbout() throws IOException, ExtractionException {
+        assertPageFetched();
+        if (channelAgeGateRenderer != null || channelHeader == null) {
+            return null;
+        }
+
+        final Optional<String> token = YoutubeChannelAboutHelper.findAboutToken(
+                channelHeader.json);
+        if (token.isEmpty()) {
+            // The headers of the old kind have no panel for it
+            return null;
+        }
+
+        final byte[] body = JsonWriter.string(prepareDesktopJsonBuilder(
+                        getExtractorLocalization(), getExtractorContentCountry())
+                        .value("continuation", token.get())
+                        .done())
+                .getBytes(StandardCharsets.UTF_8);
+        return YoutubeChannelAboutHelper.parse(
+                getJsonPostResponse("browse", body, getExtractorLocalization()),
+                Locale.forLanguageTag(getExtractorLocalization().getLocalizationCode()));
     }
 }
