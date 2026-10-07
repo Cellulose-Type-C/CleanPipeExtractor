@@ -42,6 +42,20 @@ class YoutubeAccountChainTest {
 
     private static final String VIDEO_ID = "abcdefghijk";
 
+    /** What YouTube's page of the embedded player has, shortened. */
+    private static final String EMBED_PAGE = "<html><script>var x = {\"a\":\"}\"};"
+            + "ytcfg.set({\"INNERTUBE_CONTEXT\":{\"client\":{\"hl\":\"en-GB\",\"gl\":\"IN\","
+            + "\"visitorData\":\"context-visitor\","
+            + "\"userAgent\":\"Test Agent/1.0,gzip(gfe)\",\"clientName\":\"WEB_EMBEDDED_PLAYER\","
+            + "\"clientVersion\":\"2.20990101.00.00\",\"platform\":\"DESKTOP\","
+            + "\"originalUrl\":\"https://www.youtube.com/embed/abcdefghijk?html5=1\"},"
+            + "\"user\":{\"lockedSafetyMode\":false},\"thirdParty\":{\"embeddedPlayerContext\":"
+            + "{\"embeddedPlayerEncryptedContext\":\"ENCRYPTED\",\"ancestorOriginsSupported\":false}}},"
+            + "\"INNERTUBE_CONTEXT_CLIENT_NAME\":56,\"VISITOR_DATA\":\"page-visitor\","
+            + "\"WEB_PLAYER_CONTEXT_CONFIGS\":{\"WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER\":"
+            + "{\"encryptedHostFlags\":\"HOSTFLAGS\"}},\"other\":\"with } and { in a string\"});"
+            + "var y = 1;</script></html>";
+
     private record Sent(String url, Map<String, List<String>> headers, JsonObject body) {
         String clientName() {
             return body.getObject("context").getObject("client").getString("clientName");
@@ -61,6 +75,10 @@ class YoutubeAccountChainTest {
         /** What each client is answered with, by client name. */
         final Map<String, String> playerAnswers = new HashMap<>();
 
+        /** The page of the embedded player, which says what the client has to send. */
+        String embedPage = EMBED_PAGE;
+        final List<Sent> embedPageRequests = new ArrayList<>();
+
         @Override
         public Response execute(final Request request) {
             final String url = request.url();
@@ -69,6 +87,13 @@ class YoutubeAccountChainTest {
             }
             if (url.contains("base.js")) {
                 return text("var x = {signatureTimestamp:20728};");
+            }
+            if (url.endsWith("/sw.js")) {
+                return text("INNERTUBE_CONTEXT_CLIENT_VERSION\":\"2.20260101.00.00\"");
+            }
+            if (url.contains("/embed/")) {
+                embedPageRequests.add(new Sent(url, request.headers(), new JsonObject()));
+                return text(embedPage);
             }
             final JsonObject body;
             try {
@@ -325,27 +350,50 @@ class YoutubeAccountChainTest {
         assertTrue(headers.get("Cookie").get(0).contains("SAPISID=sapisid-value"));
         assertTrue(headers.get("Cookie").get(0).contains("SOCS="));
         assertEquals(List.of("https://www.youtube.com"), headers.get("Origin"));
+        // What the page of the embedded player says it is
         assertEquals(List.of("56"), headers.get("X-YouTube-Client-Name"));
-        assertEquals(List.of("2.20260708.00.00"), headers.get("X-YouTube-Client-Version"));
-        assertEquals(List.of("visitor-of-WEB_EMBEDDED_PLAYER-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                + "xxxxxxxx"), headers.get("X-Goog-Visitor-Id"));
-        // The user agent is the one of the application, as for the website
-        assertFalse(headers.containsKey("User-Agent"));
+        assertEquals(List.of("2.20990101.00.00"), headers.get("X-YouTube-Client-Version"));
+        assertEquals(List.of("page-visitor"), headers.get("X-Goog-Visitor-Id"));
+        assertEquals(List.of("Test Agent/1.0,gzip(gfe)"), headers.get("User-Agent"));
     }
 
     @Test
-    void embeddedBodyHasTheContextOfAnEmbeddedPlayerAndTheSignatureTimestamp() throws Exception {
+    void embeddedPageIsRequestedWithTheEmbeddingPageAndTheCookiesOfTheAccount() throws Exception {
+        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+
+        fetch();
+
+        assertEquals(1, youtube.embedPageRequests.size());
+        final Sent page = youtube.embedPageRequests.get(0);
+        assertEquals("https://www.youtube.com/embed/" + VIDEO_ID + "?html5=1", page.url());
+        assertEquals(List.of("https://www.reddit.com/"), page.headers().get("Referer"));
+        assertTrue(page.headers().get("Cookie").get(0).contains("SAPISID=sapisid-value"));
+        // A page is not an API request, so it has no proof of the account
+        assertFalse(page.headers().containsKey("Authorization"));
+    }
+
+    @Test
+    void embeddedBodyIsTheContextOfThePageWithTheEmbeddedPlayerTokens() throws Exception {
         youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
 
         fetch();
 
         final JsonObject body = youtube.accountPlayerRequests().get(0).body();
-        final JsonObject client = body.getObject("context").getObject("client");
+        final JsonObject context = body.getObject("context");
+        final JsonObject client = context.getObject("client");
         assertEquals("WEB_EMBEDDED_PLAYER", client.getString("clientName"));
-        assertEquals("2.20260708.00.00", client.getString("clientVersion"));
-        assertTrue(client.getString("visitorData").startsWith("visitor-of-"));
+        // The version of the page, which YouTube updates, and what the page knows about the browser
+        assertEquals("2.20990101.00.00", client.getString("clientVersion"));
+        assertEquals("context-visitor", client.getString("visitorData"));
+        assertEquals("IN", client.getString("gl"));
+        assertEquals("DESKTOP", client.getString("platform"));
+        assertEquals("en-GB", client.getString("hl"));
+        assertEquals("UTC", client.getString("timeZone"));
+        assertEquals(0, client.getInt("utcOffsetMinutes"));
         assertEquals("https://www.reddit.com/",
-                body.getObject("context").getObject("thirdParty").getString("embedUrl"));
+                context.getObject("thirdParty").getString("embedUrl"));
+        assertEquals("ENCRYPTED", context.getObject("thirdParty")
+                .getObject("embeddedPlayerContext").getString("embeddedPlayerEncryptedContext"));
         assertEquals(VIDEO_ID, body.getString("videoId"));
         assertTrue(body.getBoolean("contentCheckOk"));
         assertTrue(body.getBoolean("racyCheckOk"));
@@ -353,10 +401,22 @@ class YoutubeAccountChainTest {
                 .getObject("contentPlaybackContext");
         assertEquals("HTML5_PREF_WANTS", playback.getString("html5Preference"));
         assertEquals(20728, playback.getInt("signatureTimestamp"));
+        assertEquals("HOSTFLAGS", playback.getString("encryptedHostFlags"));
     }
 
     @Test
-    void tvClientSendsItsUserAgentInTheHeadersAndInTheContext() throws Exception {
+    void embeddedPlayerDoesNotNeedAVisitorRequest() throws Exception {
+        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+
+        fetch();
+
+        // Its page has the visitor data of the browser
+        assertTrue(youtube.sent.stream().noneMatch(sent -> sent.url().contains("/visitor_id")
+                && sent.clientName().equals("WEB_EMBEDDED_PLAYER")));
+    }
+
+    @Test
+    void tvClientSendsLittleMoreThanWhoItIs() throws Exception {
         youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", AGE_GATE);
         youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
 
@@ -366,12 +426,22 @@ class YoutubeAccountChainTest {
         final Sent request = youtube.accountPlayerRequests().get(1);
         assertEquals(List.of("Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"),
                 request.headers().get("User-Agent"));
-        assertEquals("Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version", request.body()
-                .getObject("context").getObject("client").getString("userAgent"));
-        assertEquals("5.20260707", request.body().getObject("context").getObject("client")
-                .getString("clientVersion"));
         assertEquals(List.of("7"), request.headers().get("X-YouTube-Client-Name"));
-        assertFalse(request.body().getObject("context").has("thirdParty"));
+        assertEquals(List.of("5.20260707"), request.headers().get("X-YouTube-Client-Version"));
+        assertTrue(request.headers().get("X-Goog-Visitor-Id").get(0).startsWith("visitor-of-WEB-"));
+        assertTrue(request.headers().get("Authorization").get(0).startsWith("SAPISIDHASH "));
+
+        // The same body as yt-dlp sends: the client, and nothing of a device
+        final JsonObject context = request.body().getObject("context");
+        assertEquals(java.util.Set.of("clientName", "clientVersion", "userAgent", "hl", "timeZone",
+                "utcOffsetMinutes"), context.getObject("client").keySet());
+        assertEquals("TVHTML5", context.getObject("client").getString("clientName"));
+        assertEquals("5.20260707", context.getObject("client").getString("clientVersion"));
+        assertEquals("Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+                context.getObject("client").getString("userAgent"));
+        assertEquals(java.util.Set.of("client"), context.keySet());
+        assertEquals(20728, request.body().getObject("playbackContext")
+                .getObject("contentPlaybackContext").getInt("signatureTimestamp"));
     }
 
     @Test
@@ -383,14 +453,18 @@ class YoutubeAccountChainTest {
             }
         };
         YoutubeAuth.setProvider(brand);
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", AGE_GATE);
+        youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
 
         fetch();
 
-        final Sent request = youtube.accountPlayerRequests().get(0);
-        assertEquals(List.of("1234567890"), request.headers().get("X-Goog-PageId"));
-        assertEquals("1234567890", request.body().getObject("context").getObject("user")
-                .getString("onBehalfOfUser"));
+        // Both the embedded player and the television
+        for (final Sent request : youtube.accountPlayerRequests()) {
+            assertEquals(List.of("1234567890"), request.headers().get("X-Goog-PageId"));
+            assertEquals("1234567890", request.body().getObject("context").getObject("user")
+                    .getString("onBehalfOfUser"));
+        }
+        assertEquals(2, youtube.accountPlayerRequests().size());
     }
 
     @Test
@@ -399,7 +473,8 @@ class YoutubeAccountChainTest {
             @Override
             public Response execute(final Request request) {
                 if (request.url().contains("iframe_api") || request.url().contains("base.js")
-                        || request.url().contains("/embed/")) {
+                        || (request.url().contains("/embed/")
+                        && !request.url().contains("html5=1"))) {
                     throw new IllegalStateException("offline");
                 }
                 return youtube.execute(request);
@@ -447,7 +522,6 @@ class YoutubeAccountChainTest {
         final PlayerResult result = fetch();
 
         assertEquals(16, result.cpn().length());
-        assertEquals(result.cpn(), youtube.accountPlayerRequests().get(0).body().getString("cpn"));
     }
 
     // When they fail
@@ -562,15 +636,49 @@ class YoutubeAccountChainTest {
     }
 
     @Test
-    void remoteConfigVersionOfAnAccountClientIsSent() throws Exception {
+    void remoteConfigVersionOfAnAccountClientIsUsedInsteadOfTheOneOfThePage() throws Exception {
         YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":{\"clients\":"
                 + "{\"WEB_EMBEDDED_PLAYER\":{\"clientVersion\":\"2.20270101.00.00\"}}}}");
         youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
 
         fetch();
 
-        assertEquals("2.20270101.00.00", youtube.accountPlayerRequests().get(0).body()
-                .getObject("context").getObject("client").getString("clientVersion"));
+        final Sent request = youtube.accountPlayerRequests().get(0);
+        assertEquals("2.20270101.00.00", request.body().getObject("context").getObject("client")
+                .getString("clientVersion"));
+        assertEquals(List.of("2.20270101.00.00"), request.headers().get("X-YouTube-Client-Version"));
+    }
+
+    @Test
+    void embeddedPageWhichCanNotBeReadSkipsTheClientAndTheNextOneIsAsked() throws Exception {
+        youtube.embedPage = "<html>no configuration here</html>";
+        youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
+        final List<String> lines = new ArrayList<>();
+        YoutubeDiagnostics.setListener(lines::add);
+        try {
+            final PlayerResult result = fetch();
+
+            assertEquals(YoutubePlayerClient.TV_DOWNGRADED, result.client());
+            assertTrue(lines.stream().anyMatch(line -> line.startsWith(
+                    "WEB_EMBEDDED_PLAYER: the request failed: ")), lines.toString());
+        } finally {
+            YoutubeDiagnostics.setListener(null);
+        }
+    }
+
+    @Test
+    void embeddedPlayerWorksWithoutAnAccountForAnOrdinaryVideo() throws Exception {
+        YoutubeAuth.setProvider(null);
+        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+
+        final PlayerResult result = YoutubeStreamHelper.getAccountPlayerResponse(
+                List.of(YoutubePlayerClient.WEB_EMBEDDED), ContentCountry.DEFAULT,
+                Localization.DEFAULT, VIDEO_ID);
+
+        assertNotNull(result);
+        final Sent request = youtube.accountPlayerRequests().get(0);
+        assertFalse(request.headers().containsKey("Authorization"));
+        assertFalse(request.headers().get("Cookie").get(0).contains("SAPISID"));
     }
 
     @Test

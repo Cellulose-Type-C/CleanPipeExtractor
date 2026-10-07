@@ -260,6 +260,15 @@ public enum YoutubePlayerClient {
     }
 
     /**
+     * @return whether a {@link YoutubeRemoteConfig} sets the version of the client, which then
+     * is used instead of the version which the client's page says, for the clients which have one
+     */
+    boolean isVersionSetRemotely() {
+        return YoutubeRemoteConfig.current().getOverride(this)
+                .map(override -> override.clientVersion() != null).orElse(false);
+    }
+
+    /**
      * @return what describes this client to YouTube: the built-in values, with those which a
      * {@link YoutubeRemoteConfig} replaces
      */

@@ -273,30 +273,22 @@ class YoutubeAuthTest {
 
     // Brand account in the request
 
-    private static String contextOf(final String clientName, final boolean withAccount)
-            throws Exception {
+    private static String contextOf(final String clientName) throws Exception {
         final InnertubeClientRequestInfo info = clientName.equals("WEB")
                 ? InnertubeClientRequestInfo.ofWebClient()
                 : YoutubePlayerClient.IOS.createRequestInfo();
         final JsonObject body = JsonParser.object().from(com.grack.nanojson.JsonWriter.string(
                 YoutubeParsingHelper.prepareJsonBuilder(Localization.DEFAULT,
-                        ContentCountry.DEFAULT, info, null, withAccount).done()));
+                        ContentCountry.DEFAULT, info, null).done()));
         return body.getObject("context").getObject("user").getString("onBehalfOfUser");
-    }
-
-    @Test
-    void brandAccountIsInTheContextOfARequestMadeAsTheAccount() throws Exception {
-        provider.onBehalfOfUser = "1234567890";
-
-        assertEquals("1234567890", contextOf("WEB", true));
     }
 
     @Test
     void brandAccountIsNeverInTheContextOfAnotherRequest() throws Exception {
         provider.onBehalfOfUser = "1234567890";
 
-        assertNull(contextOf("WEB", false));
-        assertNull(contextOf("IOS", false));
+        assertNull(contextOf("WEB"));
+        assertNull(contextOf("IOS"));
         assertNull(YoutubeParsingHelper.prepareDesktopJsonBuilder(Localization.DEFAULT,
                 ContentCountry.DEFAULT).done().getObject("context").getObject("user")
                 .getString("onBehalfOfUser"));
@@ -313,7 +305,9 @@ class YoutubeAuthTest {
 
     @Test
     void googleAccountHasNoOnBehalfOfUser() throws Exception {
-        assertNull(contextOf("WEB", true));
+        assertNull(YoutubeParsingHelper.prepareDesktopJsonBuilder(Localization.DEFAULT,
+                ContentCountry.DEFAULT, true).done().getObject("context").getObject("user")
+                .getString("onBehalfOfUser"));
     }
 
     @Test
@@ -321,7 +315,9 @@ class YoutubeAuthTest {
         provider.onBehalfOfUser = "1234567890";
         provider.cookies = Map.of();
 
-        assertNull(contextOf("WEB", true));
+        assertNull(YoutubeParsingHelper.prepareDesktopJsonBuilder(Localization.DEFAULT,
+                ContentCountry.DEFAULT, true).done().getObject("context").getObject("user")
+                .getString("onBehalfOfUser"));
     }
 
     @Test

@@ -198,6 +198,25 @@ final class YoutubeAuth {
     }
 
     /**
+     * Adds the cookies of the account to the headers of the request of a page, without the proof
+     * of the account which the requests of the API have.
+     *
+     * @param headers the headers of the request, which are not changed
+     * @return the headers with the cookies, or {@code headers} if nobody is signed in
+     */
+    @Nonnull
+    static Map<String, List<String>> addAccountCookies(
+            @Nonnull final Map<String, List<String>> headers) {
+        final Map<String, String> cookies = getValidCookies();
+        if (cookies.isEmpty()) {
+            return headers;
+        }
+        final Map<String, List<String>> result = new HashMap<>(headers);
+        result.put("Cookie", List.of(mergeCookies(headers.get("Cookie"), cookies)));
+        return result;
+    }
+
+    /**
      * @return the value of the {@code Cookie} header of the cookies which the request had, with
      * those of the account, which win if the same one is in both
      */

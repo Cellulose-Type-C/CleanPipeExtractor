@@ -1484,21 +1484,6 @@ public final class YoutubeParsingHelper {
             @Nonnull final ContentCountry contentCountry,
             @Nonnull final InnertubeClientRequestInfo innertubeClientRequestInfo,
             @Nullable final String embedUrl) {
-        return prepareJsonBuilder(localization, contentCountry, innertubeClientRequestInfo,
-                embedUrl, false);
-    }
-
-    /**
-     * @param withAccount whether the request is made as the signed in user, in which case a brand
-     *                    account is selected in the context
-     */
-    @Nonnull
-    static JsonBuilder<JsonObject> prepareJsonBuilder(
-            @Nonnull final Localization localization,
-            @Nonnull final ContentCountry contentCountry,
-            @Nonnull final InnertubeClientRequestInfo innertubeClientRequestInfo,
-            @Nullable final String embedUrl,
-            final boolean withAccount) {
         final JsonBuilder<JsonObject> builder = JsonObject.builder()
                 .object("context")
                 .object("client")
@@ -1507,10 +1492,6 @@ public final class YoutubeParsingHelper {
 
         if (innertubeClientRequestInfo.clientInfo.clientScreen != null) {
             builder.value("clientScreen", innertubeClientRequestInfo.clientInfo.clientScreen);
-        }
-
-        if (innertubeClientRequestInfo.clientInfo.userAgent != null) {
-            builder.value("userAgent", innertubeClientRequestInfo.clientInfo.userAgent);
         }
 
         if (innertubeClientRequestInfo.deviceInfo.platform != null) {
@@ -1557,17 +1538,8 @@ public final class YoutubeParsingHelper {
                 .object("user")
                 // TODO: provide a way to enable restricted mode with:
                 //  .value("enableSafetyMode", boolean)
-                .value("lockedSafetyMode", false);
-
-        // Only the requests which are made as the account, which the mobile clients never are
-        if (withAccount) {
-            final String onBehalfOfUser = YoutubeAuth.getOnBehalfOfUser();
-            if (onBehalfOfUser != null) {
-                builder.value("onBehalfOfUser", onBehalfOfUser);
-            }
-        }
-
-        builder.end()
+                .value("lockedSafetyMode", false)
+                .end()
                 .end();
 
         return builder;
