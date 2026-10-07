@@ -95,6 +95,14 @@ public final class YoutubeChannelTabLinkHandlerFactory extends ListLinkHandlerFa
         if (SEARCH_TAB.equals(tab) && sortFilter != null && !sortFilter.isEmpty()) {
             return url + "?query=" + Utils.encodeUrlUtf8(sortFilter);
         }
+
+        // The address says the order as the page of YouTube does, so that the same list in
+        // another order is not taken for the same address, for instance by a cache
+        if (SORT_POPULAR.equals(sortFilter)) {
+            return url + "?view=0&sort=p";
+        } else if (SORT_OLDEST.equals(sortFilter)) {
+            return url + "?view=0&sort=da";
+        }
         return url;
     }
 

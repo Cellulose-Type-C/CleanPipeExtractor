@@ -214,6 +214,22 @@ class YoutubeChannelDetailsTest {
     }
 
     @Test
+    void sortedTabsHaveTheirOwnAddress() throws Exception {
+        // A cache which is keyed by the address must not give the latest videos for the popular ones
+        final String latest = tab("videos", "latest").getUrl();
+        final String popular = tab("videos", "popular").getUrl();
+        final String oldest = tab("videos", "oldest").getUrl();
+
+        assertEquals("https://www.youtube.com/channel/" + CHANNEL_ID + "/videos", latest);
+        assertEquals(latest + "?view=0&sort=p", popular);
+        assertEquals(latest + "?view=0&sort=da", oldest);
+        assertEquals(latest, tab("videos", "").getUrl());
+        // The other tabs are not sorted, whatever the filter says
+        assertEquals("https://www.youtube.com/channel/" + CHANNEL_ID + "/playlists",
+                tab("playlists", "").getUrl());
+    }
+
+    @Test
     void popularVideosAreListedInTheOrderWhichYouTubeGives() throws Exception {
         final String page = file("videos_tab.json");
         // The token of the chip Popular, which is the second one
