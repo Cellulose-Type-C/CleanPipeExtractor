@@ -69,7 +69,7 @@ public class YoutubeServiceTest {
 
     @Test
     void testGetDefaultKiosk() throws Exception {
-        assertEquals("live", kioskList.getDefaultKioskExtractor(null).getId());
+        assertEquals("hype", kioskList.getDefaultKioskExtractor(null).getId());
     }
 
 

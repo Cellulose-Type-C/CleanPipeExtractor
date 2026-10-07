@@ -43,7 +43,8 @@ public class YoutubeTrendingLinkHandlerFactoryTest {
     @BeforeAll
     public static void setUp() throws Exception {
         InitNewPipeTest.initEmpty();
-        linkHandlerFactory = YouTube.getKioskList().getListLinkHandlerFactoryByType("Trending");
+        // The list is not in the kiosks any more, as YouTube removed it
+        linkHandlerFactory = YoutubeTrendingLinkHandlerFactory.INSTANCE;
     }
 
     @Test

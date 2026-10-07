@@ -13,6 +13,7 @@ import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.NotSignedInException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.feed.FeedExtractor;
+import org.schabi.newpipe.extractor.kiosk.KioskExtractor;
 import org.schabi.newpipe.extractor.kiosk.KioskList;
 import org.schabi.newpipe.extractor.linkhandler.LinkHandler;
 import org.schabi.newpipe.extractor.linkhandler.LinkHandlerFactory;
@@ -25,6 +26,7 @@ import org.schabi.newpipe.extractor.localization.ContentCountry;
 import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.playlist.PlaylistExtractor;
 import org.schabi.newpipe.extractor.search.SearchExtractor;
+import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeBrowseChannelsExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeChannelExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeChannelTabExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeCommentsExtractor;
@@ -36,7 +38,9 @@ import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeSearchExt
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeSubscriptionExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeSuggestionExtractor;
-import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeTrendingExtractor;
+import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeHypeExtractor;
+import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeShortsFeedExtractor;
+import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeTopicExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeLiveExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeTrendingGamingVideosExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeTrendingMoviesAndShowsTrailersExtractor;
@@ -45,12 +49,12 @@ import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeTre
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeChannelLinkHandlerFactory;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeChannelTabLinkHandlerFactory;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeCommentsLinkHandlerFactory;
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeExploreLinkHandlerFactory;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeLiveLinkHandlerFactory;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubePlaylistLinkHandlerFactory;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeStreamLinkHandlerFactory;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeTrendingGamingVideosLinkHandlerFactory;
-import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeTrendingLinkHandlerFactory;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeTrendingMoviesAndShowsTrailersLinkHandlerFactory;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeTrendingMusicLinkHandlerFactory;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeTrendingPodcastsEpisodesLinkHandlerFactory;
@@ -166,10 +170,39 @@ public class YoutubeService extends StreamingService {
         return new YoutubeSuggestionExtractor(this);
     }
 
+    /**
+     * The channels which YouTube suggests to browse, by category, for the Explore page. They are
+     * not a kiosk because the kiosks list videos.
+     *
+     * @return the extractor of the suggested channels
+     * @throws ParsingException if its link handler can't be made
+     */
+    @Nonnull
+    public YoutubeBrowseChannelsExtractor getBrowseChannelsExtractor() throws ParsingException {
+        final YoutubeExploreLinkHandlerFactory linkHandlerFactory =
+                YoutubeExploreLinkHandlerFactory.CHANNELS;
+        return new YoutubeBrowseChannelsExtractor(
+                this, linkHandlerFactory.fromId(linkHandlerFactory.getKioskId()));
+    }
+
+    /** Builds the extractor of a list of the Explore page. */
+    private interface ExploreKioskFactory {
+        KioskExtractor<?> create(String kioskId, ListLinkHandler linkHandler);
+    }
+
+    private static void addExploreKiosk(final KioskList list,
+                                        final YoutubeExploreLinkHandlerFactory linkHandlerFactory,
+                                        final ExploreKioskFactory factory) throws Exception {
+        list.addKioskEntry(
+                (streamingService, url, id) ->
+                        factory.create(id, linkHandlerFactory.fromUrl(url)),
+                linkHandlerFactory,
+                linkHandlerFactory.getKioskId());
+    }
+
     @Override
     public KioskList getKioskList() throws ExtractionException {
         final KioskList list = new KioskList(this);
-        final ListLinkHandlerFactory trendingLHF = YoutubeTrendingLinkHandlerFactory.INSTANCE;
         final ListLinkHandlerFactory runningLivesLHF =
                 YoutubeLiveLinkHandlerFactory.INSTANCE;
         final ListLinkHandlerFactory trendingPodcastsEpisodesLHF =
@@ -223,17 +256,24 @@ public class YoutubeService extends StreamingService {
                     trendingMusicLHF,
                     YoutubeTrendingMusicLinkHandlerFactory.KIOSK_ID
             );
-            // Deprecated (i.e. removed from the interface of YouTube) since July 21, 2025
-            list.addKioskEntry(
-                    (streamingService, url, id) -> new YoutubeTrendingExtractor(
-                            YoutubeService.this,
-                            trendingLHF.fromUrl(url),
-                            id
-                    ),
-                    trendingLHF,
-                    YoutubeTrendingExtractor.KIOSK_ID
-            );
-            list.setDefaultKiosk(YoutubeLiveLinkHandlerFactory.KIOSK_ID);
+            // The combined Trending list was removed from the interface of YouTube on July 21,
+            // 2025, and answers with an error since, so it is not offered. Hype is the closest
+            // there is, and the topics and the Shorts are what the Explore page of YouTube has
+            // which needs no account
+            addExploreKiosk(list, YoutubeExploreLinkHandlerFactory.HYPE,
+                    (id, lh) -> new YoutubeHypeExtractor(this, lh, id));
+            addExploreKiosk(list, YoutubeExploreLinkHandlerFactory.NEWS,
+                    (id, lh) -> new YoutubeTopicExtractor(
+                            this, lh, id, "UCYfdidRxbB8Qhf0Nx7ioOYw"));
+            addExploreKiosk(list, YoutubeExploreLinkHandlerFactory.SPORTS,
+                    (id, lh) -> new YoutubeTopicExtractor(
+                            this, lh, id, "UCEgdi0XIXXZ-qJOFPf4JSKw"));
+            addExploreKiosk(list, YoutubeExploreLinkHandlerFactory.FASHION_AND_BEAUTY,
+                    (id, lh) -> new YoutubeTopicExtractor(
+                            this, lh, id, "UCrpQ4p1Ql_hG8rKXIKM1MOQ"));
+            addExploreKiosk(list, YoutubeExploreLinkHandlerFactory.SHORTS,
+                    (id, lh) -> new YoutubeShortsFeedExtractor(this, lh, id));
+            list.setDefaultKiosk(YoutubeExploreLinkHandlerFactory.HYPE.getKioskId());
         } catch (final Exception e) {
             throw new ExtractionException(e);
         }

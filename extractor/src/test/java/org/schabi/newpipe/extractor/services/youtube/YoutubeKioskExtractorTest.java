@@ -13,6 +13,7 @@ import org.schabi.newpipe.extractor.services.BaseListExtractorTest;
 import org.schabi.newpipe.extractor.services.DefaultSimpleExtractorTest;
 import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeLiveExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeTrendingExtractor;
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeTrendingLinkHandlerFactory;
 import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeTrendingGamingVideosExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeTrendingMoviesAndShowsTrailersExtractor;
 import org.schabi.newpipe.extractor.services.youtube.extractors.kiosk.YoutubeTrendingMusicExtractor;
@@ -24,7 +25,7 @@ public class YoutubeKioskExtractorTest {
             implements BaseListExtractorTest, InitYoutubeTest {
         @Override
         protected YoutubeLiveExtractor createExtractor() throws Exception {
-            return (YoutubeLiveExtractor) YouTube.getKioskList().getDefaultKioskExtractor();
+            return (YoutubeLiveExtractor) YouTube.getKioskList().getExtractorById("live", null);
         }
 
         @Override
@@ -302,8 +303,9 @@ public class YoutubeKioskExtractorTest {
 
         @Override
         protected YoutubeTrendingExtractor createExtractor() throws Exception {
-            return (YoutubeTrendingExtractor) YouTube.getKioskList().getExtractorById(
-                    "Trending", null);
+            // It is not in the list of kiosks any more, as it can't work
+            return new YoutubeTrendingExtractor(YouTube,
+                    YoutubeTrendingLinkHandlerFactory.INSTANCE.fromId("Trending"), "Trending");
         }
 
         @Override
