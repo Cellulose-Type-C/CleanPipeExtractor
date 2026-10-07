@@ -20,6 +20,7 @@ import org.schabi.newpipe.extractor.utils.JsonUtils;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -245,10 +246,11 @@ public final class YoutubeStreamHelper {
         for (final YoutubePlayerClient client : health.order(clients)) {
             // A nonce must be different for each client
             final String cpn = generateContentPlaybackNonce();
-            final JsonObject response = getPlayerResponse(client, contentCountry, localization,
-                    videoId, cpn);
+            final ClientResponse clientResponse = requestClientResponse(client, contentCountry,
+                    localization, videoId, cpn);
+            final JsonObject response = clientResponse.response();
 
-            final Failure failure = findFailure(client, response, videoId);
+            final Failure failure = findFailure(client, clientResponse.judged(), videoId);
             if (failure == null) {
                 health.recordSuccess(client);
                 // Now that a client is known to work, the ones which failed before it are the
@@ -354,27 +356,97 @@ public final class YoutubeStreamHelper {
                                         @Nonnull final String videoId,
                                         @Nonnull final String cpn)
             throws IOException, ExtractionException {
+        return requestClientResponse(client, contentCountry, localization, videoId, cpn)
+                .response();
+    }
+
+    /**
+     * A {@code player} response, and the one which its {@code playabilityStatus} is judged by.
+     *
+     * <p>
+     * The refusals of YouTube are worded in the language of the request and are recognized by
+     * their English wording, so a refusal received in another language is also requested in
+     * English. Judging by it keeps the specific errors (age restriction, bot check, geographic
+     * restriction...) working in every language, while the response which is used, and whose
+     * error message is shown, stays in the language of the user.
+     * </p>
+     *
+     * @param response the response in the language of the request, which is the one to use
+     * @param judged   the response to check the playability of: the same one if it is playable
+     *                 or in English, otherwise the English one if it could be requested
+     */
+    private record ClientResponse(@Nonnull JsonObject response, @Nonnull JsonObject judged) {
+    }
+
+    @Nonnull
+    private static ClientResponse requestClientResponse(
+            @Nonnull final YoutubePlayerClient client,
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final Localization localization,
+            @Nonnull final String videoId,
+            @Nonnull final String cpn) throws IOException, ExtractionException {
         final InnertubeClientRequestInfo innertubeClientRequestInfo = client.createRequestInfo();
 
         final Map<String, List<String>> headers = getPlayerHeaders(client, localization);
 
         YoutubeVisitorDataCache.Lookup visitorData = getVisitorData(
                 innertubeClientRequestInfo, localization, contentCountry, headers);
-        JsonObject playerResponse = requestPlayerResponse(innertubeClientRequestInfo,
-                visitorData.value(), contentCountry, localization, videoId, cpn, headers);
+        ClientResponse clientResponse = requestAndJudge(client, innertubeClientRequestInfo,
+                visitorData.value(), contentCountry, localization, videoId, cpn);
 
-        if (!visitorData.fresh() && isRejectedPlayerResponse(playerResponse, videoId)) {
+        if (!visitorData.fresh() && isRejectedPlayerResponse(clientResponse.judged(), videoId)) {
             // The cached visitorData may have expired or been flagged by YouTube, so retry once
             // with a new one. Not done for a fresh value, as a new one would not change anything.
             VISITOR_DATA_CACHE.invalidate(getVisitorDataKey(innertubeClientRequestInfo,
                     localization, contentCountry), visitorData.value());
             visitorData = getVisitorData(innertubeClientRequestInfo, localization, contentCountry,
                     headers);
-            playerResponse = requestPlayerResponse(innertubeClientRequestInfo,
-                    visitorData.value(), contentCountry, localization, videoId, cpn, headers);
+            clientResponse = requestAndJudge(client, innertubeClientRequestInfo,
+                    visitorData.value(), contentCountry, localization, videoId, cpn);
         }
 
-        return playerResponse;
+        return clientResponse;
+    }
+
+    @Nonnull
+    private static ClientResponse requestAndJudge(
+            @Nonnull final YoutubePlayerClient client,
+            @Nonnull final InnertubeClientRequestInfo innertubeClientRequestInfo,
+            @Nonnull final String visitorData,
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final Localization localization,
+            @Nonnull final String videoId,
+            @Nonnull final String cpn) throws IOException, ExtractionException {
+        final JsonObject response = requestPlayerResponse(innertubeClientRequestInfo,
+                visitorData, contentCountry, localization, videoId, cpn,
+                getPlayerHeaders(client, localization));
+
+        if (isPlayabilityStatusOk(response) || isEnglish(localization)) {
+            return new ClientResponse(response, response);
+        }
+
+        try {
+            final JsonObject englishResponse = requestPlayerResponse(innertubeClientRequestInfo,
+                    visitorData, contentCountry, Localization.DEFAULT, videoId, cpn,
+                    getPlayerHeaders(client, Localization.DEFAULT));
+            // Should YouTube have changed its mind in the meantime, the first answer stands
+            return new ClientResponse(response,
+                    isPlayabilityStatusOk(englishResponse) ? response : englishResponse);
+        } catch (final InterruptedIOException e) {
+            throw e;
+        } catch (final IOException | ExtractionException e) {
+            // This only makes the error more precise, and the refusal is already known
+            return new ClientResponse(response, response);
+        }
+    }
+
+    private static boolean isEnglish(@Nonnull final Localization localization) {
+        return Localization.DEFAULT.getLanguageCode().equals(localization.getLanguageCode());
+    }
+
+    private static boolean isPlayabilityStatusOk(@Nonnull final JsonObject playerResponse) {
+        final String status = playerResponse.getObject(PLAYABILITY_STATUS).getString("status");
+        return status == null || status.equalsIgnoreCase("ok");
     }
 
     @Nonnull
@@ -431,6 +503,50 @@ public final class YoutubeStreamHelper {
         final JsonObject playabilityStatus = playerResponse.getObject(PLAYABILITY_STATUS);
         return "LOGIN_REQUIRED".equalsIgnoreCase(playabilityStatus.getString("status"))
                 && playabilityStatus.getString("reason", "").contains("a bot");
+    }
+
+    /**
+     * Makes the failure of a stream extraction more specific using the WEB metadata response, if
+     * it is only a generic refusal.
+     *
+     * <p>
+     * YouTube words its refusals in many ways, and the wording of a geographic restriction is not
+     * always one which {@link #checkPlayabilityStatus(JsonObject)} recognizes. What does not
+     * change is that the metadata of such a video lists the countries it is available in, so a
+     * refused video which is not available in the country of the content is a geographic
+     * restriction.
+     * </p>
+     *
+     * @param failure             what the extraction failed with
+     * @param webMetadataResponse the response of {@link #getWebMetadataPlayerResponse}, or
+     *                            {@code null} if there is none
+     * @param contentCountry      the country the content was requested for
+     * @return {@code failure} if it is specific already or the metadata does not tell more,
+     * otherwise a {@link GeographicRestrictionException} caused by it
+     */
+    @Nonnull
+    public static ExtractionException refineFailure(
+            @Nonnull final ExtractionException failure,
+            @Nullable final JsonObject webMetadataResponse,
+            @Nonnull final ContentCountry contentCountry) {
+        if (failure.getClass() != ContentNotAvailableException.class
+                || webMetadataResponse == null) {
+            return failure;
+        }
+
+        final List<String> availableCountries = webMetadataResponse.getObject("microformat")
+                .getObject("playerMicroformatRenderer").getArray("availableCountries").stream()
+                .filter(String.class::isInstance)
+                .map(String.class::cast)
+                .toList();
+        if (availableCountries.isEmpty()
+                || availableCountries.stream()
+                .anyMatch(contentCountry.getCountryCode()::equalsIgnoreCase)) {
+            return failure;
+        }
+
+        return new GeographicRestrictionException("This video is not available in the country "
+                + contentCountry.getCountryCode() + " of the content", failure);
     }
 
     /**

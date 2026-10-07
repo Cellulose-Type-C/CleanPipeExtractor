@@ -56,7 +56,11 @@ class YoutubePlayerClientChainTest {
         final Map<String, ReCaptchaException> playerCaptchas = new HashMap<>();
         /** The clients which were asked for a player response, in order. */
         final List<String> playerRequests = new ArrayList<>();
+        /** The language of each of the player requests, in order. */
+        final List<String> playerRequestLanguages = new ArrayList<>();
         int visitorRequests;
+        /** The client of each of the visitorData requests, in order. */
+        final List<String> visitorRequestClients = new ArrayList<>();
 
         @Override
         public Response execute(final Request request) throws IOException, ReCaptchaException {
@@ -72,18 +76,27 @@ class YoutubePlayerClientChainTest {
 
             if (request.url().contains("/visitor_id")) {
                 visitorRequests++;
+                visitorRequestClients.add(clientName);
                 return json("{\"responseContext\":{\"visitorData\":\"visitor-of-" + clientName
                         + "-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}");
             }
 
+            final String language = body.getObject("context").getObject("client")
+                    .getString("hl");
             playerRequests.add(clientName);
+            playerRequestLanguages.add(language);
+            if (playerFailures.containsKey(clientName + "|" + language)) {
+                throw playerFailures.get(clientName + "|" + language);
+            }
             if (playerFailures.containsKey(clientName)) {
                 throw playerFailures.get(clientName);
             }
             if (playerCaptchas.containsKey(clientName)) {
                 throw playerCaptchas.get(clientName);
             }
-            final String response = playerResponses.get(clientName);
+            // A response can be given for one language only, with the key "CLIENT|localization code"
+            final String response = playerResponses.getOrDefault(clientName + "|" + language,
+                    playerResponses.get(clientName));
             if (response == null) {
                 throw new IOException("Nothing scripted for " + clientName);
             }
@@ -128,8 +141,12 @@ class YoutubePlayerClientChainTest {
     }
 
     private PlayerResult fetch() throws Exception {
+        return fetch(Localization.DEFAULT);
+    }
+
+    private PlayerResult fetch(final Localization localization) throws Exception {
         return YoutubeStreamHelper.getPlayerResponse(CHAIN, health, ContentCountry.DEFAULT,
-                Localization.DEFAULT, VIDEO_ID);
+                localization, VIDEO_ID);
     }
 
     private void scriptAll(final String response) {
@@ -344,6 +361,123 @@ class YoutubePlayerClientChainTest {
         assertInstanceOf(SignInConfirmNotBotException.class, result.failure());
         assertEquals(YoutubePlayerClient.VISIONOS, result.client());
         assertNotNull(result.playerResponse().getObject("playabilityStatus"));
+    }
+
+    // Other languages: the refusals are worded in the language of the request
+
+    private static final Localization GERMAN = new Localization("de", "DE");
+    private static final String GERMAN_AGE_REASON = "Melde dich an, um dein Alter zu bestätigen";
+    private static final String GERMAN_BOT_REASON = "Melde dich an, um zu bestätigen, dass du "
+            + "kein Bot bist";
+
+    @Test
+    void refusalInAnotherLanguageIsJudgedByItsEnglishWording() throws Exception {
+        youtube.playerResponses.put("VISIONOS|de-DE", refusal("LOGIN_REQUIRED", GERMAN_AGE_REASON));
+        youtube.playerResponses.put("VISIONOS|en-GB",
+                refusal("LOGIN_REQUIRED", "Sign in to confirm your age"));
+
+        final PlayerResult result = fetch(GERMAN);
+
+        assertInstanceOf(AgeRestrictedContentException.class, result.failure());
+        assertEquals(List.of("VISIONOS", "VISIONOS"), youtube.playerRequests);
+        assertEquals(List.of("de-DE", "en-GB"), youtube.playerRequestLanguages);
+    }
+
+    @Test
+    void responseOfAnotherLanguageStaysTheOneOfTheUser() throws Exception {
+        youtube.playerResponses.put("VISIONOS|de-DE", refusal("LOGIN_REQUIRED", GERMAN_AGE_REASON));
+        youtube.playerResponses.put("VISIONOS|en-GB",
+                refusal("LOGIN_REQUIRED", "Sign in to confirm your age"));
+
+        final PlayerResult result = fetch(GERMAN);
+
+        // Its error message is shown to the user, in their language
+        assertEquals(GERMAN_AGE_REASON,
+                result.playerResponse().getObject("playabilityStatus").getString("reason"));
+    }
+
+    @Test
+    void botCheckInAnotherLanguageFallsBackToTheNextClient() throws Exception {
+        youtube.playerResponses.put("VISIONOS|de-DE", refusal("LOGIN_REQUIRED", GERMAN_BOT_REASON));
+        youtube.playerResponses.put("VISIONOS|en-GB", botCheck());
+        youtube.playerResponses.put("IOS", ok());
+
+        final PlayerResult result = fetch(GERMAN);
+
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.IOS, result.client());
+    }
+
+    @Test
+    void geographicRestrictionInAnotherLanguageIsRecognized() throws Exception {
+        youtube.playerResponses.put("VISIONOS|de-DE",
+                refusal("UNPLAYABLE", "Dieses Video ist in deinem Land nicht verfügbar"));
+        youtube.playerResponses.put("VISIONOS|en-GB", refusal("UNPLAYABLE",
+                "The uploader has not made this video available in your country"));
+
+        final PlayerResult result = fetch(GERMAN);
+
+        assertInstanceOf(GeographicRestrictionException.class, result.failure());
+        assertEquals(List.of("VISIONOS", "VISIONOS"), youtube.playerRequests);
+    }
+
+    @Test
+    void playableResponseOfAnotherLanguageIsNotRequestedAgain() throws Exception {
+        scriptAll(ok());
+
+        assertNull(fetch(GERMAN).failure());
+        assertEquals(List.of("de-DE"), youtube.playerRequestLanguages);
+    }
+
+    @Test
+    void englishIsNotRequestedAgainForAnEnglishLocalization() throws Exception {
+        scriptAll(refusal("LOGIN_REQUIRED", "Sign in to confirm your age"));
+
+        // Another country, same language
+        fetch(new Localization("en", "US"));
+
+        assertEquals(List.of("en-US"), youtube.playerRequestLanguages);
+    }
+
+    @Test
+    void failureOfTheEnglishRequestKeepsTheJudgementOfTheFirstResponse() throws Exception {
+        youtube.playerResponses.put("VISIONOS|de-DE", refusal("LOGIN_REQUIRED", GERMAN_BOT_REASON));
+        youtube.playerFailures.put("VISIONOS|en-GB", new IOException("offline"));
+        youtube.playerResponses.put("IOS", ok());
+
+        final PlayerResult result = fetch(GERMAN);
+
+        // A refusal which says nothing specific is still taken as the one of the client
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.IOS, result.client());
+    }
+
+    @Test
+    void englishAnswerWhichIsPlayableIsNotTrusted() throws Exception {
+        youtube.playerResponses.put("VISIONOS|de-DE", refusal("LOGIN_REQUIRED", GERMAN_AGE_REASON));
+        youtube.playerResponses.put("VISIONOS|en-GB", ok());
+        youtube.playerResponses.put("IOS", ok());
+
+        final PlayerResult result = fetch(GERMAN);
+
+        // The response which is used has no streams, so it must not be taken for a success
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.IOS, result.client());
+    }
+
+    @Test
+    void cachedVisitorDataRejectedInAnotherLanguageIsReplaced() throws Exception {
+        scriptAll(ok());
+        fetch(GERMAN);
+        assertEquals(List.of("VISIONOS"), youtube.visitorRequestClients);
+
+        youtube.playerResponses.put("VISIONOS|de-DE", refusal("LOGIN_REQUIRED", GERMAN_BOT_REASON));
+        youtube.playerResponses.put("VISIONOS|en-GB", botCheck());
+        fetch(GERMAN);
+
+        // The bot check was recognized in English, so a new visitorData was requested for the
+        // client, before the next one was tried
+        assertEquals(List.of("VISIONOS", "VISIONOS", "IOS"), youtube.visitorRequestClients);
     }
 
     // Errors which another client would not fix

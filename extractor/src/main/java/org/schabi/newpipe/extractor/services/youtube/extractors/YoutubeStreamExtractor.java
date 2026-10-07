@@ -47,6 +47,7 @@ import org.schabi.newpipe.extractor.MetaInfo;
 import org.schabi.newpipe.extractor.MultiInfoItemsCollector;
 import org.schabi.newpipe.extractor.StreamingService;
 import org.schabi.newpipe.extractor.downloader.Downloader;
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.linkhandler.LinkHandler;
@@ -829,7 +830,14 @@ public class YoutubeStreamExtractor extends StreamExtractor {
                 fetchNextResponse(localization, contentCountry, videoId));
 
         try {
-            fetchPlayerResponse(localization, contentCountry, videoId);
+            try {
+                fetchPlayerResponse(localization, contentCountry, videoId);
+            } catch (final ContentNotAvailableException e) {
+                // The metadata, which is being requested anyway, can tell the reason in more
+                // cases than the refusal of the player can
+                throw YoutubeStreamHelper.refineFailure(e,
+                        YoutubeBackgroundExecutor.await(webMetadataFuture), contentCountry);
+            }
             setStreamType();
 
             // Never throws, a missing WEB response is handled when applying it
