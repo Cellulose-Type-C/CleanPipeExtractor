@@ -77,6 +77,34 @@ final class YoutubeJavaScriptExtractor {
         }
     }
 
+    /**
+     * Finds the address of the JavaScript base player which YouTube currently serves, without
+     * downloading it.
+     *
+     * @param videoId the video ID used to find it if the IFrame resource does not tell
+     * @return the full address of the JavaScript base player file
+     * @throws ParsingException if it could not be found
+     */
+    @Nonnull
+    static String extractJavaScriptPlayerUrl(@Nonnull final String videoId)
+            throws ParsingException {
+        String url;
+        try {
+            url = extractJavaScriptUrlWithIframeResource();
+        } catch (final ParsingException e) {
+            url = extractJavaScriptUrlWithEmbedWatchPage(videoId);
+        }
+        final String playerJsUrl = cleanJavaScriptUrl(url);
+        try {
+            // Assert that the URL we extracted and built is valid
+            new URL(playerJsUrl);
+        } catch (final MalformedURLException exception) {
+            throw new ParsingException("The extracted and built JavaScript URL is invalid",
+                    exception);
+        }
+        return playerJsUrl;
+    }
+
     @Nonnull
     static String extractJavaScriptUrlWithIframeResource() throws ParsingException {
         final String iframeUrl;
@@ -151,7 +179,7 @@ final class YoutubeJavaScriptExtractor {
     }
 
     @Nonnull
-    private static String downloadJavaScriptCode(@Nonnull final String javaScriptPlayerUrl)
+    static String downloadJavaScriptCode(@Nonnull final String javaScriptPlayerUrl)
             throws ParsingException {
         try {
             return NewPipe.getDownloader()

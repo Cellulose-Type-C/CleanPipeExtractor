@@ -315,6 +315,39 @@ public class YoutubeService extends StreamingService {
     }
 
     /**
+     * Sets the JavaScript runtime which the challenges that YouTube hides in its player are
+     * solved with. Without one the extractor can only use the streams which have none, which
+     * excludes the clients which take an account, so age restricted videos can not be played.
+     * See {@link YoutubeJavaScriptRuntime} for what it must be able to run.
+     *
+     * @param runtime the runtime, or {@code null} for none
+     */
+    public void setJavaScriptRuntime(@Nullable final YoutubeJavaScriptRuntime runtime) {
+        YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(runtime);
+    }
+
+    /**
+     * Sets where what is made from the JavaScript players is kept, which takes a long time to
+     * make. It is in memory by default. See {@link YoutubePreprocessedPlayerStore}.
+     *
+     * @param store the store, or {@code null} for the one in memory
+     */
+    public void setPreprocessedPlayerStore(@Nullable final YoutubePreprocessedPlayerStore store) {
+        YoutubeJavaScriptPlayerManager.setPreprocessedPlayerStore(store);
+    }
+
+    /**
+     * Prepares the current JavaScript player, which takes a long time the first time for a version
+     * of it, so that the first video which needs it does not have to wait. Meant to be called from
+     * a background thread, for instance when the application starts, if the user is signed in.
+     *
+     * @throws ParsingException if there is no runtime, or the player could not be prepared
+     */
+    public void prepareJavaScriptPlayer() throws ParsingException {
+        YoutubeJavaScriptPlayerManager.prepareCurrentPlayer();
+    }
+
+    /**
      * Sets who the requests to the website of YouTube are made as. See
      * {@link YoutubeAuthProvider}. Without one, or while it has no cookies, they are anonymous.
      *

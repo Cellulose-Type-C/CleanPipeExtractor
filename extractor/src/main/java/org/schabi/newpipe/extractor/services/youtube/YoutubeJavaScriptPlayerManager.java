@@ -1,10 +1,21 @@
 package org.schabi.newpipe.extractor.services.youtube;
 
+import com.grack.nanojson.JsonArray;
+import com.grack.nanojson.JsonObject;
+import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.utils.JavaScript;
+import org.schabi.newpipe.extractor.utils.Parser;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+import java.io.IOException;
 import java.time.Duration;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Manage the extraction and the usage of YouTube's player JavaScript needed data in the YouTube
@@ -45,7 +56,41 @@ public final class YoutubeJavaScriptPlayerManager {
             EXTRACTION_FAILURE_TIME_TO_LIVE,
             System::nanoTime);
 
+    /**
+     * Solves the challenges with a program which runs in the {@link YoutubeJavaScriptRuntime} of
+     * the application, if it has set one, which is what works with the current players. Without
+     * one, the functions are found with regular expressions and run with Rhino, which only works
+     * with some players.
+     */
+    private static final YoutubeChallengeSolver SOLVER = new YoutubeChallengeSolver(
+            new PlayerSource(), System::nanoTime);
+
+    private static final Pattern PLAYER_ID_PATTERN = Pattern.compile("/s/player/([A-Za-z0-9]+)/");
+
     private YoutubeJavaScriptPlayerManager() {
+    }
+
+    private static final class PlayerSource implements YoutubeChallengeSolver.PlayerSource {
+        @Nonnull
+        @Override
+        public YoutubeChallengeSolver.Player findCurrent(@Nonnull final String videoId)
+                throws ParsingException {
+            final String url = YoutubeJavaScriptExtractor.extractJavaScriptPlayerUrl(videoId);
+            try {
+                return new YoutubeChallengeSolver.Player(
+                        Parser.matchGroup1(PLAYER_ID_PATTERN, url), url);
+            } catch (final Parser.RegexException e) {
+                throw new ParsingException("The JavaScript player has no version in its address",
+                        e);
+            }
+        }
+
+        @Nonnull
+        @Override
+        public String download(@Nonnull final YoutubeChallengeSolver.Player player)
+                throws ParsingException {
+            return YoutubeJavaScriptExtractor.downloadJavaScriptCode(player.url());
+        }
     }
 
     /**
@@ -143,6 +188,13 @@ public final class YoutubeJavaScriptPlayerManager {
     public static String deobfuscateSignature(@Nonnull final String videoId,
                                               @Nonnull final String obfuscatedSignature)
             throws ParsingException {
+        if (SOLVER.isAvailable()) {
+            try {
+                return SOLVER.solveSignature(videoId, obfuscatedSignature);
+            } catch (final IOException | ExtractionException e) {
+                throw asParsingException("Could not deobfuscate the signature", e);
+            }
+        }
         return CACHE.deobfuscateSignature(videoId, obfuscatedSignature);
     }
 
@@ -185,7 +237,120 @@ public final class YoutubeJavaScriptPlayerManager {
     public static String getUrlWithThrottlingParameterDeobfuscated(
             @Nonnull final String videoId,
             @Nonnull final String streamingUrl) throws ParsingException {
+        if (SOLVER.isAvailable()) {
+            final String obfuscated = YoutubeThrottlingParameterUtils
+                    .getThrottlingParameterFromStreamingUrl(streamingUrl);
+            if (obfuscated == null) {
+                return streamingUrl;
+            }
+            try {
+                return streamingUrl.replace(obfuscated, SOLVER.solveN(videoId, obfuscated));
+            } catch (final IOException | ExtractionException e) {
+                throw asParsingException("Could not deobfuscate the throttling parameter", e);
+            }
+        }
         return CACHE.getUrlWithThrottlingParameterDeobfuscated(videoId, streamingUrl);
+    }
+
+    /**
+     * Sets the runtime which the challenges of the player are solved with. Without it they can
+     * not be solved for the current players, see {@link YoutubeJavaScriptRuntime}.
+     *
+     * @param runtime the runtime, or {@code null} to go back to the regular expressions
+     */
+    public static void setJavaScriptRuntime(@Nullable final YoutubeJavaScriptRuntime runtime) {
+        SOLVER.setRuntime(runtime);
+    }
+
+    /**
+     * Sets where what is made from the players is kept, which is in memory by default.
+     *
+     * @param store the store, or {@code null} for the one in memory
+     */
+    public static void setPreprocessedPlayerStore(
+            @Nullable final YoutubePreprocessedPlayerStore store) {
+        SOLVER.setStore(store);
+    }
+
+    /**
+     * @return whether there is a {@link YoutubeJavaScriptRuntime} to solve the challenges with
+     */
+    public static boolean isChallengeSolverAvailable() {
+        return SOLVER.isAvailable();
+    }
+
+    /**
+     * Prepares the current player, which takes a long time the first time for a version of it,
+     * so that the first stream which needs it does not have to wait. It is meant to be called
+     * from a background thread.
+     *
+     * @throws ParsingException if there is no runtime, or the player could not be prepared
+     */
+    public static void prepareCurrentPlayer() throws ParsingException {
+        try {
+            SOLVER.prepare("", List.of("0123456789abcdefghij"), List.of());
+        } catch (final IOException | ExtractionException e) {
+            throw asParsingException("Could not prepare the JavaScript player", e);
+        }
+    }
+
+    /**
+     * Solves all the challenges of the streams of a player response at once, which is much faster
+     * than solving them when each stream is built. What is not solved here is solved then.
+     *
+     * @param videoId       the video, to find the player with
+     * @param streamingData the {@code streamingData} of a player response
+     * @throws ParsingException if there is no runtime, or the challenges could not be solved
+     */
+    public static void prepareStreamingData(@Nonnull final String videoId,
+                                            @Nonnull final JsonObject streamingData)
+            throws ParsingException {
+        final Set<String> nChallenges = new LinkedHashSet<>();
+        final Set<Integer> signatureLengths = new LinkedHashSet<>();
+
+        for (final String key : new String[]{"formats", "adaptiveFormats"}) {
+            final JsonArray formats = streamingData.getArray(key);
+            for (int i = 0; i < formats.size(); i++) {
+                final JsonObject format = formats.getObject(i);
+                String url = format.getString("url");
+                if (url == null) {
+                    final String cipher = format.getString("signatureCipher",
+                            format.getString("cipher"));
+                    if (cipher == null) {
+                        continue;
+                    }
+                    final Map<String, String> parameters = Parser.compatParseMap(cipher);
+                    url = parameters.get("url");
+                    final String signature = parameters.get("s");
+                    if (signature != null) {
+                        signatureLengths.add(signature.length());
+                    }
+                }
+                if (url != null) {
+                    final String n = YoutubeThrottlingParameterUtils
+                            .getThrottlingParameterFromStreamingUrl(url);
+                    if (n != null) {
+                        nChallenges.add(n);
+                    }
+                }
+            }
+        }
+
+        if (nChallenges.isEmpty() && signatureLengths.isEmpty()) {
+            return;
+        }
+        try {
+            SOLVER.prepare(videoId, nChallenges, signatureLengths);
+        } catch (final IOException | ExtractionException e) {
+            throw asParsingException("Could not solve the challenges of the streams", e);
+        }
+    }
+
+    @Nonnull
+    private static ParsingException asParsingException(@Nonnull final String message,
+                                                       @Nonnull final Exception cause) {
+        return cause instanceof ParsingException ? (ParsingException) cause
+                : new ParsingException(message, cause);
     }
 
     /**
@@ -214,6 +379,7 @@ public final class YoutubeJavaScriptPlayerManager {
      */
     public static void clearAllCaches() {
         CACHE.clearAll();
+        SOLVER.clear();
     }
 
     /**
