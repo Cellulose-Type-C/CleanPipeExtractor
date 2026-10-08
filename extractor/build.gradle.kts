@@ -52,7 +52,20 @@ tasks.test {
     if (System.getProperties().containsKey("downloader")) {
         systemProperty("downloader", System.getProperty("downloader"))
     }
-    useJUnitPlatform()
+    // The live benchmark and its settings, see YoutubeStreamBenchmarkTest
+    listOf("benchmark", "benchmark.videos", "benchmark.rounds").forEach { name ->
+        System.getProperty(name)?.let { systemProperty(name, it) }
+    }
+    useJUnitPlatform {
+        // The smoke tests need the network and only run when asked for, see YoutubeSmokeTest. The
+        // benchmark is switched on by its own property, see YoutubeStreamBenchmarkTest
+        val tags = System.getProperty("junit.tags")
+        if (tags != null) {
+            includeTags(tags)
+        } else {
+            excludeTags("smoke")
+        }
+    }
     dependsOn(tasks.checkstyleMain) // run checkstyle when testing
 }
 
