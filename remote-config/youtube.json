@@ -31,16 +31,12 @@
         "osVersion": "11",
         "androidSdkVersion": 30
       },
-      "WEB_EMBEDDED_PLAYER": {
-        "clientVersion": "2.20260708.00.00"
-      },
-      "TVHTML5": {
-        "clientVersion": "5.20260707"
+      "WEB_CREATOR": {
+        "clientVersion": "1.20260708.06.00"
       }
     },
     "accountChain": [
-      "WEB_EMBEDDED_PLAYER",
-      "TVHTML5"
+      "WEB_CREATOR"
     ]
   }
 }

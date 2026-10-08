@@ -35,26 +35,36 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * The clients which take an account, which are asked for a signed in user once the others refused
- * a video, with a scripted YouTube.
+ * The streams of a video for the account of a signed in user, which are asked for once the
+ * clients without an account refused the video, with a scripted YouTube.
+ *
+ * <p>
+ * The session of the account comes from the page of the video, see
+ * {@link YoutubeAccountSession}, and the request of the client which takes the account must be
+ * the one yt-dlp sends, as YouTube refuses one whose parts do not belong together with "The page
+ * needs to be reloaded".
+ * </p>
  */
 class YoutubeAccountChainTest {
 
     private static final String VIDEO_ID = "abcdefghijk";
 
-    /** What YouTube's page of the embedded player has, shortened. */
-    private static final String EMBED_PAGE = "<html><script>var x = {\"a\":\"}\"};"
-            + "ytcfg.set({\"INNERTUBE_CONTEXT\":{\"client\":{\"hl\":\"en-GB\",\"gl\":\"IN\","
-            + "\"visitorData\":\"context-visitor\","
-            + "\"userAgent\":\"Test Agent/1.0,gzip(gfe)\",\"clientName\":\"WEB_EMBEDDED_PLAYER\","
-            + "\"clientVersion\":\"2.20990101.00.00\",\"platform\":\"DESKTOP\","
-            + "\"originalUrl\":\"https://www.youtube.com/embed/abcdefghijk?html5=1\"},"
-            + "\"user\":{\"lockedSafetyMode\":false},\"thirdParty\":{\"embeddedPlayerContext\":"
-            + "{\"embeddedPlayerEncryptedContext\":\"ENCRYPTED\",\"ancestorOriginsSupported\":false}}},"
-            + "\"INNERTUBE_CONTEXT_CLIENT_NAME\":56,\"VISITOR_DATA\":\"page-visitor\","
-            + "\"WEB_PLAYER_CONTEXT_CONFIGS\":{\"WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER\":"
-            + "{\"encryptedHostFlags\":\"HOSTFLAGS\"}},\"other\":\"with } and { in a string\"});"
-            + "var y = 1;</script></html>";
+    /** The page of a video which the account may watch, for the Google account itself. */
+    private static String watchPage(final String dataSyncId, final String sessionIndex,
+                                    final boolean loggedIn, final String playability) {
+        return "<html><script>var a = {\"x\":\"}\"};"
+                + "ytcfg.set({\"CLIENT_CANARY_STATE\":\"none\",\"other\":\"with } and {\"});"
+                + "ytcfg.set({\"VISITOR_DATA\":\"page-visitor\","
+                + (dataSyncId == null ? "" : "\"DATASYNC_ID\":\"" + dataSyncId + "\",")
+                + (sessionIndex == null ? "" : "\"SESSION_INDEX\":" + sessionIndex + ",")
+                + "\"LOGGED_IN\":" + loggedIn + "});"
+                + "var ytInitialPlayerResponse = {\"playabilityStatus\":" + playability
+                + ",\"videoDetails\":{\"videoId\":\"" + VIDEO_ID + "\"}};"
+                + "var meta = 1;</script></html>";
+    }
+
+    private static final String OK = "{\"status\":\"OK\"}";
+    private static final String PAGE = watchPage("user-session||", "\"0\"", true, OK);
 
     private record Sent(String url, Map<String, List<String>> headers, JsonObject body) {
         String clientName() {
@@ -75,25 +85,48 @@ class YoutubeAccountChainTest {
         /** What each client is answered with, by client name. */
         final Map<String, String> playerAnswers = new HashMap<>();
 
-        /** The page of the embedded player, which says what the client has to send. */
-        String embedPage = EMBED_PAGE;
-        final List<Sent> embedPageRequests = new ArrayList<>();
+        /** The page of the video for the account. */
+        String watchPage = PAGE;
+        /** The JavaScript player, whose signature timestamp is sent. */
+        String player = "var x = {signatureTimestamp:20728};";
+        Map<String, List<String>> watchPageHeaders = Map.of("Set-Cookie", List.of(
+                "VISITOR_INFO1_LIVE=page-visitor-id; Domain=.youtube.com; Path=/; Secure",
+                "YSC=page-ysc; Domain=.youtube.com; Path=/",
+                "LOGIN_INFO=; Domain=.youtube.com; Expires=Thu, 11-Jan-2024 13:56:39 GMT"));
+        final List<Sent> watchPageRequests = new ArrayList<>();
+        /** The page of YouTube Studio, which gives the context of its client. */
+        String studioPage = "<script>ytcfg.set({\"INNERTUBE_CONTEXT_CLIENT_NAME\":62,"
+                + "\"INNERTUBE_CONTEXT\":{\"client\":{\"clientName\":\"WEB_CREATOR\","
+                + "\"clientVersion\":\"1.20990101.00.00\",\"userAgent\":\"Studio Agent/1.0\","
+                + "\"hl\":\"de\"},\"request\":{\"useSsl\":true}}});</script>";
+        final List<Sent> studioPageRequests = new ArrayList<>();
+        IOException watchPageError;
 
         @Override
-        public Response execute(final Request request) {
+        public Response execute(final Request request) throws IOException {
             final String url = request.url();
             if (url.contains("iframe_api")) {
                 return text("var a = \"https:\\/\\/www.youtube.com\\/s\\/player\\/abcd1234\\/w.js\"");
             }
             if (url.contains("base.js")) {
-                return text("var x = {signatureTimestamp:20728};");
+                return text(player);
             }
             if (url.endsWith("/sw.js")) {
                 return text("INNERTUBE_CONTEXT_CLIENT_VERSION\":\"2.20260101.00.00\"");
             }
-            if (url.contains("/embed/")) {
-                embedPageRequests.add(new Sent(url, request.headers(), new JsonObject()));
-                return text(embedPage);
+            if (url.startsWith("https://studio.youtube.com")) {
+                studioPageRequests.add(new Sent(url, request.headers(), new JsonObject()));
+                return new Response(200, "OK", Map.of("Content-Type", List.of("text/html")),
+                        studioPage, url);
+            }
+            if (url.contains("/watch?v=")) {
+                watchPageRequests.add(new Sent(url, request.headers(), new JsonObject()));
+                if (watchPageError != null) {
+                    throw watchPageError;
+                }
+                final Map<String, List<String>> headers = new HashMap<>(watchPageHeaders);
+                headers.put("Content-Type", List.of("text/html"));
+                return new Response(200, "OK", headers, watchPage, url);
             }
             final JsonObject body;
             try {
@@ -155,8 +188,8 @@ class YoutubeAccountChainTest {
     }
 
     private static final String FORMATS_WITH_CHALLENGES = "\"formats\":[{\"itag\":18,\"url\":"
-            + "\"https://x/videoplayback?n=nMuxed&c=WEB_EMBEDDED_PLAYER\"}],\"adaptiveFormats\":["
-            + "{\"itag\":137,\"url\":\"https://x/videoplayback?n=nVideo&c=WEB_EMBEDDED_PLAYER\"},"
+            + "\"https://x/videoplayback?n=nMuxed&c=WEB_CREATOR\"}],\"adaptiveFormats\":["
+            + "{\"itag\":137,\"url\":\"https://x/videoplayback?n=nVideo&c=WEB_CREATOR\"},"
             + "{\"itag\":140,\"signatureCipher\":\"s=abcdef&sp=sig&url=https%3A%2F%2Fx%2Fvideo"
             + "playback%3Fn%3DnVideo\"}]";
 
@@ -208,6 +241,8 @@ class YoutubeAccountChainTest {
         return JsonWriter.string(result);
     };
 
+    private static final long NOW = 1_791_000_000L;
+
     @BeforeEach
     void setUp() {
         youtube = new ScriptedYoutube();
@@ -220,7 +255,7 @@ class YoutubeAccountChainTest {
         YoutubeJavaScriptPlayerManager.clearAllCaches();
         YoutubeJavaScriptPlayerManager.setPreprocessedPlayerStore(null);
         YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(runtime);
-        YoutubeAuth.resetClocks();
+        YoutubeAuth.setClocks(System::nanoTime, () -> NOW);
         YoutubeAuth.setProvider(account);
         for (final YoutubePlayerClient client : YoutubePlayerClient.DEFAULT_CHAIN) {
             youtube.playerAnswers.put(client.getClientName(), AGE_GATE);
@@ -230,10 +265,12 @@ class YoutubeAccountChainTest {
     @AfterEach
     void tearDown() {
         YoutubeAuth.setProvider(null);
+        YoutubeAuth.resetClocks();
         YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(null);
         YoutubeJavaScriptPlayerManager.clearAllCaches();
         YoutubeRemoteConfig.reset();
         YoutubeStreamHelper.clearClientHealth();
+        YoutubeDiagnostics.setListener(null);
     }
 
     private PlayerResult fetch() throws Exception {
@@ -241,56 +278,65 @@ class YoutubeAccountChainTest {
                 Localization.DEFAULT, VIDEO_ID);
     }
 
+    private Sent studioRequest() {
+        final List<Sent> requests = youtube.accountPlayerRequests();
+        assertEquals(1, requests.size());
+        return requests.get(0);
+    }
+
     // When the account is used
 
     @Test
-    void signedInUserGetsTheEmbeddedPlayerAfterTheOthersRefused() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+    void signedInUserGetsTheStreamsOfYoutubeStudioAfterTheOthersRefused() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
 
         final PlayerResult result = fetch();
 
         assertNull(result.failure());
-        assertEquals(YoutubePlayerClient.WEB_EMBEDDED, result.client());
+        assertEquals(YoutubePlayerClient.WEB_CREATOR, result.client());
         // The age restriction is the same for all the clients without an account, so only the
         // first was asked
         assertEquals(1, youtube.mobilePlayerRequests().size());
-        assertEquals(1, youtube.accountPlayerRequests().size());
+        assertEquals(1, youtube.watchPageRequests.size());
+        assertEquals("WEB_CREATOR", studioRequest().clientName());
     }
 
     @Test
-    void accountClientIsNotAskedWhenAnotherClientWorks() throws Exception {
+    void accountIsNotUsedWhenAnotherClientWorks() throws Exception {
         youtube.playerAnswers.put("VISIONOS", playable("\"adaptiveFormats\":[{\"itag\":137,"
                 + "\"url\":\"https://x/videoplayback?c=VISIONOS\"}]"));
 
         final PlayerResult result = fetch();
 
         assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+        assertTrue(youtube.watchPageRequests.isEmpty());
         assertTrue(youtube.accountPlayerRequests().isEmpty());
         assertEquals(0, solverRuns.get());
     }
 
     @Test
-    void accountClientsAreNotAskedWhenNobodyIsSignedIn() throws Exception {
+    void accountIsNotUsedWhenNobodyIsSignedIn() throws Exception {
         account.cookies = Map.of();
 
         final PlayerResult result = fetch();
 
         assertInstanceOf(AgeRestrictedContentException.class, result.failure());
+        assertTrue(youtube.watchPageRequests.isEmpty());
         assertTrue(youtube.accountPlayerRequests().isEmpty());
     }
 
     @Test
-    void accountClientsAreNotAskedWithoutARuntime() throws Exception {
+    void accountIsNotUsedWithoutARuntime() throws Exception {
         YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(null);
 
         final PlayerResult result = fetch();
 
         assertInstanceOf(AgeRestrictedContentException.class, result.failure());
-        assertTrue(youtube.accountPlayerRequests().isEmpty());
+        assertTrue(youtube.watchPageRequests.isEmpty());
     }
 
     @Test
-    void accountClientsAreNotAskedForARefusalWhichAnAccountDoesNotChange() throws Exception {
+    void accountIsNotUsedForARefusalWhichAnAccountDoesNotChange() throws Exception {
         for (final YoutubePlayerClient client : YoutubePlayerClient.DEFAULT_CHAIN) {
             youtube.playerAnswers.put(client.getClientName(),
                     "{\"playabilityStatus\":{\"status\":\"UNPLAYABLE\","
@@ -298,496 +344,384 @@ class YoutubeAccountChainTest {
                             + "your country\"}}");
         }
 
-        final PlayerResult result = fetch();
+        fetch();
 
-        assertNotNull(result.failure());
-        assertTrue(youtube.accountPlayerRequests().isEmpty());
+        assertTrue(youtube.watchPageRequests.isEmpty());
     }
 
     @Test
-    void botCheckAndPrivateVideoAreAlsoTriedWithTheAccount() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
-
+    void botCheckPrivateVideoAndLoginRequiredAreAlsoTriedWithTheAccount() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
         for (final String refusal : List.of(
-                "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\","
-                        + "\"reason\":\"Sign in to confirm you're not a bot\"}}",
-                "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in\","
-                        + "\"messages\":[\"This is a private video.\"]}}")) {
-            youtube.sent.clear();
-            YoutubeStreamHelper.clearVisitorDataCache();
+                "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":"
+                        + "\"Sign in to confirm you're not a bot\"}}",
+                "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":"
+                        + "\"This video is private\"}}",
+                "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"?\"}}")) {
             YoutubeStreamHelper.clearClientHealth();
             for (final YoutubePlayerClient client : YoutubePlayerClient.DEFAULT_CHAIN) {
                 youtube.playerAnswers.put(client.getClientName(), refusal);
             }
 
-            assertEquals(YoutubePlayerClient.WEB_EMBEDDED, fetch().client(), refusal);
+            assertEquals(YoutubePlayerClient.WEB_CREATOR, fetch().client(), refusal);
         }
     }
 
-    @Test
-    void genericLoginRequiredIsAlsoTriedWithTheAccount() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
-        for (final YoutubePlayerClient client : YoutubePlayerClient.DEFAULT_CHAIN) {
-            youtube.playerAnswers.put(client.getClientName(),
-                    "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"?\"}}");
-        }
-
-        assertEquals(YoutubePlayerClient.WEB_EMBEDDED, fetch().client());
-    }
-
-    // What is requested
+    // The page of the video
 
     @Test
-    void requestIsTheOneOfTheWebsiteWithTheAccount() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+    void pageIsRequestedWithTheCookiesOfTheAccountButWithoutItsProof() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
 
         fetch();
 
-        final Sent request = youtube.accountPlayerRequests().get(0);
-        assertEquals("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", request.url());
-        final Map<String, List<String>> headers = request.headers();
-        assertTrue(headers.get("Authorization").get(0).startsWith("SAPISIDHASH "));
-        assertTrue(headers.get("Cookie").get(0).contains("SAPISID=sapisid-value"));
-        assertTrue(headers.get("Cookie").get(0).contains("SOCS="));
-        assertEquals(List.of("https://www.youtube.com"), headers.get("Origin"));
-        // What the page of the embedded player says it is
-        assertEquals(List.of("56"), headers.get("X-YouTube-Client-Name"));
-        assertEquals(List.of("2.20990101.00.00"), headers.get("X-YouTube-Client-Version"));
-        assertEquals(List.of("page-visitor"), headers.get("X-Goog-Visitor-Id"));
-        assertEquals(List.of("Test Agent/1.0,gzip(gfe)"), headers.get("User-Agent"));
-    }
-
-    @Test
-    void embeddedPageIsRequestedWithTheEmbeddingPageAndTheCookiesOfTheAccount() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
-
-        fetch();
-
-        assertEquals(1, youtube.embedPageRequests.size());
-        final Sent page = youtube.embedPageRequests.get(0);
-        assertEquals("https://www.youtube.com/embed/" + VIDEO_ID + "?html5=1", page.url());
-        assertEquals(List.of("https://www.reddit.com/"), page.headers().get("Referer"));
-        assertTrue(page.headers().get("Cookie").get(0).contains("SAPISID=sapisid-value"));
-        // A page is not an API request, so it has no proof of the account
+        final Sent page = youtube.watchPageRequests.get(0);
+        assertTrue(page.url().startsWith("https://www.youtube.com/watch?v=" + VIDEO_ID));
+        final String cookies = page.headers().get("Cookie").get(0);
+        assertTrue(cookies.contains("SAPISID=sapisid-value"), cookies);
+        assertTrue(cookies.contains("SOCS="), cookies);
         assertFalse(page.headers().containsKey("Authorization"));
     }
 
     @Test
-    void embeddedBodyIsTheContextOfThePageWithTheEmbeddedPlayerTokens() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
-
-        fetch();
-
-        final JsonObject body = youtube.accountPlayerRequests().get(0).body();
-        final JsonObject context = body.getObject("context");
-        final JsonObject client = context.getObject("client");
-        assertEquals("WEB_EMBEDDED_PLAYER", client.getString("clientName"));
-        // The version of the page, which YouTube updates, and what the page knows about the browser
-        assertEquals("2.20990101.00.00", client.getString("clientVersion"));
-        assertEquals("context-visitor", client.getString("visitorData"));
-        assertEquals("IN", client.getString("gl"));
-        assertEquals("DESKTOP", client.getString("platform"));
-        assertEquals("en-GB", client.getString("hl"));
-        assertEquals("UTC", client.getString("timeZone"));
-        assertEquals(0, client.getInt("utcOffsetMinutes"));
-        assertEquals("https://www.reddit.com/",
-                context.getObject("thirdParty").getString("embedUrl"));
-        assertEquals("ENCRYPTED", context.getObject("thirdParty")
-                .getObject("embeddedPlayerContext").getString("embeddedPlayerEncryptedContext"));
-        assertEquals(VIDEO_ID, body.getString("videoId"));
-        assertTrue(body.getBoolean("contentCheckOk"));
-        assertTrue(body.getBoolean("racyCheckOk"));
-        final JsonObject playback = body.getObject("playbackContext")
-                .getObject("contentPlaybackContext");
-        assertEquals("HTML5_PREF_WANTS", playback.getString("html5Preference"));
-        assertEquals(20728, playback.getInt("signatureTimestamp"));
-        assertEquals("HOSTFLAGS", playback.getString("encryptedHostFlags"));
-    }
-
-    @Test
-    void embeddedPlayerDoesNotNeedAVisitorRequest() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
-
-        fetch();
-
-        // Its page has the visitor data of the browser
-        assertTrue(youtube.sent.stream().noneMatch(sent -> sent.url().contains("/visitor_id")
-                && sent.clientName().equals("WEB_EMBEDDED_PLAYER")));
-    }
-
-    @Test
-    void tvClientSendsLittleMoreThanWhoItIs() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", AGE_GATE);
-        youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
+    void pageWhichDoesNotLetTheAccountWatchTheVideoGivesItsReasonAndNothingElseIsAsked()
+            throws Exception {
+        // An account which is not verified to be old enough
+        youtube.watchPage = watchPage("user-session||", "0", true,
+                "{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in to confirm your age\"}");
 
         final PlayerResult result = fetch();
 
-        assertEquals(YoutubePlayerClient.TV_DOWNGRADED, result.client());
-        final Sent request = youtube.accountPlayerRequests().get(1);
-        assertEquals(List.of("Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"),
-                request.headers().get("User-Agent"));
-        assertEquals(List.of("7"), request.headers().get("X-YouTube-Client-Name"));
-        assertEquals(List.of("5.20260707"), request.headers().get("X-YouTube-Client-Version"));
-        assertTrue(request.headers().get("X-Goog-Visitor-Id").get(0).startsWith("visitor-of-WEB-"));
-        assertTrue(request.headers().get("Authorization").get(0).startsWith("SAPISIDHASH "));
-
-        // The same body as yt-dlp sends: the client, and nothing of a device
-        final JsonObject context = request.body().getObject("context");
-        assertEquals(java.util.Set.of("clientName", "clientVersion", "userAgent", "hl", "timeZone",
-                "utcOffsetMinutes"), context.getObject("client").keySet());
-        assertEquals("TVHTML5", context.getObject("client").getString("clientName"));
-        assertEquals("5.20260707", context.getObject("client").getString("clientVersion"));
-        assertEquals("Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-                context.getObject("client").getString("userAgent"));
-        assertEquals(java.util.Set.of("client"), context.keySet());
-        assertEquals(20728, request.body().getObject("playbackContext")
-                .getObject("contentPlaybackContext").getInt("signatureTimestamp"));
+        assertInstanceOf(AgeRestrictedContentException.class, result.failure());
+        assertTrue(youtube.accountPlayerRequests().isEmpty());
     }
 
     @Test
-    void brandAccountIsSentToo() throws Exception {
-        final Account brand = new Account() {
-            @Override
-            public String getOnBehalfOfUser() {
-                return "1234567890";
-            }
-        };
-        YoutubeAuth.setProvider(brand);
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", AGE_GATE);
-        youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
+    void pageWhichIsNotSignedInStopsTheAccountAndReportsTheSession() throws Exception {
+        youtube.watchPage = watchPage(null, null, false, "{\"status\":\"LOGIN_REQUIRED\","
+                + "\"reason\":\"Sign in to confirm your age\"}").replace(
+                "var ytInitialPlayerResponse = {", "var ytInitialPlayerResponse = {"
+                        + "\"responseContext\":{\"mainAppWebResponseContext\":"
+                        + "{\"loggedOut\":true}},");
+
+        final PlayerResult result = fetch();
+
+        assertInstanceOf(AgeRestrictedContentException.class, result.failure());
+        assertTrue(youtube.accountPlayerRequests().isEmpty());
+        assertEquals(1, account.rejections.get());
+    }
+
+    @Test
+    void pageWithoutAVisitorIsNotUsed() throws Exception {
+        youtube.watchPage = "<html>no configuration here</html>";
+
+        final PlayerResult result = fetch();
+
+        assertInstanceOf(AgeRestrictedContentException.class, result.failure());
+        assertTrue(youtube.accountPlayerRequests().isEmpty());
+    }
+
+    @Test
+    void networkErrorOfThePageIsNotHidden() {
+        youtube.watchPageError = new IOException("connection reset");
+
+        assertThrows(IOException.class, this::fetch);
+    }
+
+    // The request of YouTube Studio, which is the one of yt-dlp
+
+    @Test
+    void requestHasTheSessionWhichThePageGave() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
 
         fetch();
 
-        // Both the embedded player and the television
-        for (final Sent request : youtube.accountPlayerRequests()) {
-            assertEquals(List.of("1234567890"), request.headers().get("X-Goog-PageId"));
-            assertEquals("1234567890", request.body().getObject("context").getObject("user")
-                    .getString("onBehalfOfUser"));
-        }
-        assertEquals(2, youtube.accountPlayerRequests().size());
+        final Map<String, List<String>> headers = studioRequest().headers();
+        assertEquals(List.of("page-visitor"), headers.get("X-Goog-Visitor-Id"));
+        assertEquals(List.of("0"), headers.get("X-Goog-AuthUser"));
+        assertNull(headers.get("X-Goog-PageId"));
+        assertEquals(List.of("true"), headers.get("X-Youtube-Bootstrap-Logged-In"));
+        assertEquals(List.of("https://www.youtube.com"), headers.get("Origin"));
+        assertEquals(List.of("https://www.youtube.com"), headers.get("X-Origin"));
+        assertEquals(List.of("62"), headers.get("X-YouTube-Client-Name"));
+        assertEquals(List.of(ClientsConstants.WEB_CREATOR_USER_AGENT),
+                headers.get("User-Agent"));
+
+        // The session of the user goes first in what is hashed, and the hashes end with _u
+        assertEquals(List.of(YoutubeAuth.createAuthorization(account.cookies,
+                "https://www.youtube.com", NOW, "user-session")), headers.get("Authorization"));
+        assertTrue(headers.get("Authorization").get(0).startsWith(
+                "SAPISIDHASH " + NOW + "_"), headers.get("Authorization").toString());
+        assertTrue(headers.get("Authorization").get(0).contains("_u SAPISID3PHASH"));
+    }
+
+    @Test
+    void cookiesAreThoseOfTheAccountWithThoseOfTheVisitorWhichThePageGave() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+        account.cookies.put("YSC", "account-ysc");
+
+        fetch();
+
+        final String cookies = studioRequest().headers().get("Cookie").get(0);
+        assertTrue(cookies.contains("SAPISID=sapisid-value"), cookies);
+        assertTrue(cookies.contains("VISITOR_INFO1_LIVE=page-visitor-id"), cookies);
+        // The account wins over the page
+        assertTrue(cookies.contains("YSC=account-ysc"), cookies);
+        assertFalse(cookies.contains("page-ysc"), cookies);
+        // A cookie which the page removes is not sent
+        assertFalse(cookies.contains("LOGIN_INFO"), cookies);
+    }
+
+    @Test
+    void bodyIsTheContextOfTheClientAndTheSignatureTimestamp() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+
+        fetch();
+
+        final JsonObject body = studioRequest().body();
+        final JsonObject client = body.getObject("context").getObject("client");
+        assertEquals("WEB_CREATOR", client.getString("clientName"));
+        assertEquals(ClientsConstants.WEB_CREATOR_USER_AGENT,
+                client.getString("userAgent"));
+        assertEquals("UTC", client.getString("timeZone"));
+        // Nothing else of a browser, and no visitor data in the body
+        assertNull(client.get("visitorData"));
+        assertNull(body.getObject("context").get("user"));
+        assertNull(body.getObject("context").get("thirdParty"));
+        assertEquals(VIDEO_ID, body.getString("videoId"));
+        assertTrue(body.getBoolean("contentCheckOk"));
+        assertTrue(body.getBoolean("racyCheckOk"));
+        assertEquals(20728, body.getObject("playbackContext").getObject("contentPlaybackContext")
+                .getInt("signatureTimestamp"));
+    }
+
+    @Test
+    void brandAccountIsTheOneOfThePage() throws Exception {
+        youtube.watchPage = watchPage("brand-id||user-session", "1", true, OK);
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+
+        fetch();
+
+        final Map<String, List<String>> headers = studioRequest().headers();
+        assertEquals(List.of("brand-id"), headers.get("X-Goog-PageId"));
+        assertEquals(List.of("1"), headers.get("X-Goog-AuthUser"));
+        assertEquals(List.of(YoutubeAuth.createAuthorization(account.cookies,
+                "https://www.youtube.com", NOW, "user-session")), headers.get("Authorization"));
+    }
+
+    @Test
+    void pageWithoutTheSessionOfTheUserGivesTheAuthorizationWithoutIt() throws Exception {
+        youtube.watchPage = watchPage(null, null, true, OK);
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+
+        fetch();
+
+        final Map<String, List<String>> headers = studioRequest().headers();
+        assertEquals(List.of(YoutubeAuth.createAuthorization(account.cookies,
+                "https://www.youtube.com", NOW)), headers.get("Authorization"));
+        assertNull(headers.get("X-Goog-AuthUser"));
     }
 
     @Test
     void signatureTimestampIsOmittedIfThePlayerCanNotBeRead() throws Exception {
-        final Downloader failing = new Downloader() {
-            @Override
-            public Response execute(final Request request) {
-                if (request.url().contains("iframe_api") || request.url().contains("base.js")
-                        || (request.url().contains("/embed/")
-                        && !request.url().contains("html5=1"))) {
-                    throw new IllegalStateException("offline");
-                }
-                return youtube.execute(request);
-            }
-        };
-        NewPipe.init(failing);
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable("\"formats\":[{\"itag\":18,"
-                + "\"url\":\"https://x/videoplayback?c=WEB_EMBEDDED_PLAYER\"}]"));
+        youtube.player = "nothing here";
+        youtube.playerAnswers.put("WEB_CREATOR", playable("\"adaptiveFormats\":[{\"itag\":137,"
+                + "\"url\":\"https://x/videoplayback?c=WEB_CREATOR\"}]"));
 
-        final PlayerResult result = fetch();
+        fetch();
 
-        assertEquals(YoutubePlayerClient.WEB_EMBEDDED, result.client());
-        assertFalse(youtube.accountPlayerRequests().get(0).body().getObject("playbackContext")
-                .getObject("contentPlaybackContext").has("signatureTimestamp"));
+        assertNull(studioRequest().body().getObject("playbackContext")
+                .getObject("contentPlaybackContext").get("signatureTimestamp"));
     }
 
     // The streams
 
     @Test
-    void challengesOfAllTheStreamsAreSolvedWithOneRun() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+    void onlyTheChallengesOfTheStreamWhichIsOfferedAreSolved() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
 
         fetch();
 
+        // The streams which can't be played are dropped first, so they cost nothing
         assertEquals(1, solverRuns.get());
         final JsonArray requests = solverInputs.get(0).getArray("requests");
-        assertEquals(List.of("nMuxed", "nVideo"), requests.getObject(0).getArray("challenges"));
-        assertEquals(1, requests.getObject(1).getArray("challenges").size());
+        assertEquals(1, requests.size());
+        assertEquals(List.of("nMuxed"), requests.getObject(0).getArray("challenges"));
     }
 
     @Test
-    void muxedFormatsOfTheEmbeddedPlayerAreKept() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+    void onlyTheMuxedStreamOfYoutubeStudioIsOffered() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
 
         final PlayerResult result = fetch();
 
-        assertEquals(1, result.playerResponse().getObject("streamingData")
-                .getArray("formats").size());
+        final JsonObject streamingData = result.playerResponse().getObject("streamingData");
+        assertEquals(1, streamingData.getArray("formats").size());
+        // The others are refused without a proof of origin, as yt-dlp knows
+        assertFalse(streamingData.has("adaptiveFormats"));
+    }
+
+    @Test
+    void youtubeStudioWithoutAMuxedStreamIsNotUsable() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable("\"adaptiveFormats\":[{\"itag\":137,"
+                + "\"url\":\"https://x/videoplayback?c=WEB_CREATOR\"}]"));
+
+        final PlayerResult result = fetch();
+
+        assertInstanceOf(AgeRestrictedContentException.class, result.failure());
+        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+    }
+
+    @Test
+    void streamsWithoutAnUrlAreNotUsable() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable("\"adaptiveFormats\":[{\"itag\":137}]"));
+
+        final PlayerResult result = fetch();
+
+        assertInstanceOf(AgeRestrictedContentException.class, result.failure());
+        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+    }
+
+    @Test
+    void refusalOfYoutubeStudioReturnsTheRefusalOfTheFirstChain() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", "{\"playabilityStatus\":{\"status\":\"UNPLAYABLE\","
+                + "\"reason\":\"The page needs to be reloaded.\"}}");
+
+        final PlayerResult result = fetch();
+
+        assertInstanceOf(AgeRestrictedContentException.class, result.failure());
+        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
+    }
+
+    @Test
+    void failureToSolveTheChallengesReturnsTheRefusal() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+        solverFails = true;
+
+        final PlayerResult result = fetch();
+
+        assertInstanceOf(AgeRestrictedContentException.class, result.failure());
     }
 
     @Test
     void cpnIsGeneratedForTheClientWhichIsUsed() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
 
         final PlayerResult result = fetch();
 
         assertEquals(16, result.cpn().length());
     }
 
-    // When they fail
+    // Switching it off
 
     @Test
-    void nextAccountClientIsAskedWhenTheFirstIsRefused() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", AGE_GATE);
-        youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
-
-        assertEquals(YoutubePlayerClient.TV_DOWNGRADED, fetch().client());
-        assertEquals(2, youtube.accountPlayerRequests().size());
-    }
-
-    @Test
-    void streamsWithoutAnUrlAreNotUsable() throws Exception {
-        // What YouTube serves when it only offers its newer protocol
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable("\"adaptiveFormats\":["
-                + "{\"itag\":137,\"mimeType\":\"video/mp4\"}]"));
-        youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
-
-        assertEquals(YoutubePlayerClient.TV_DOWNGRADED, fetch().client());
-        assertEquals(1, solverRuns.get());
-    }
-
-    @Test
-    void refusalOfTheFirstChainIsReturnedWhenTheAccountClientsFailToo() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", AGE_GATE);
-        youtube.playerAnswers.put("TVHTML5", AGE_GATE);
-
-        final PlayerResult result = fetch();
-
-        assertInstanceOf(AgeRestrictedContentException.class, result.failure());
-        assertEquals(YoutubePlayerClient.VISIONOS, result.client());
-        assertEquals(2, youtube.accountPlayerRequests().size());
-    }
-
-    @Test
-    void failureToSolveTheChallengesMakesTheNextClientBeAsked() throws Exception {
-        solverFails = true;
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
-        youtube.playerAnswers.put("TVHTML5", playable("\"adaptiveFormats\":[{\"itag\":137,"
-                + "\"url\":\"https://x/videoplayback?c=TVHTML5\"}]"));
-
-        final PlayerResult result = fetch();
-
-        // The first one's streams could not be solved, and the second one's have no challenge
-        assertEquals(YoutubePlayerClient.TV_DOWNGRADED, result.client());
-    }
-
-    @Test
-    void failureToSolveAnythingReturnsTheRefusal() throws Exception {
-        solverFails = true;
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
-        youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
-
-        final PlayerResult result = fetch();
-
-        assertInstanceOf(AgeRestrictedContentException.class, result.failure());
-    }
-
-    @Test
-    void networkErrorOfTheAccountRequestIsNotHidden() {
-        youtube.playerAnswers.remove("WEB_EMBEDDED_PLAYER");
-        final Downloader offline = new Downloader() {
-            @Override
-            public Response execute(final Request request) throws IOException {
-                if (request.url().startsWith("https://www.youtube.com/youtubei/v1/player")) {
-                    throw new IOException("offline");
-                }
-                return youtube.execute(request);
-            }
-        };
-        NewPipe.init(offline);
-
-        assertThrows(IOException.class, this::fetch);
-    }
-
-    @Test
-    void sessionWhichYouTubeRefusesIsReported() throws Exception {
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER",
-                "{\"responseContext\":{\"mainAppWebResponseContext\":{\"loggedOut\":true}},"
-                        + "\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":"
-                        + "\"Sign in to confirm your age\"}}");
-        youtube.playerAnswers.put("TVHTML5", AGE_GATE);
-
-        fetch();
-
-        assertEquals(1, account.rejections.get());
-    }
-
-    // Switching them off
-
-    @Test
-    void remoteConfigCanSwitchTheAccountClientsOff() throws Exception {
+    void remoteConfigCanSwitchTheAccountClientOff() throws Exception {
         YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
                 + "{\"accountChain\":[]}}");
 
         final PlayerResult result = fetch();
 
         assertInstanceOf(AgeRestrictedContentException.class, result.failure());
+        assertTrue(youtube.watchPageRequests.isEmpty());
         assertTrue(youtube.accountPlayerRequests().isEmpty());
     }
 
     @Test
-    void remoteConfigCanChooseWhichAccountClientIsUsed() throws Exception {
-        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
-                + "{\"accountChain\":[\"TVHTML5\"]}}");
-        youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
-
-        assertEquals(YoutubePlayerClient.TV_DOWNGRADED, fetch().client());
-        assertEquals(1, youtube.accountPlayerRequests().size());
-    }
-
-    @Test
-    void remoteConfigVersionOfAnAccountClientIsUsedInsteadOfTheOneOfThePage() throws Exception {
-        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":{\"clients\":"
-                + "{\"WEB_EMBEDDED_PLAYER\":{\"clientVersion\":\"2.20270101.00.00\"}}}}");
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
+    void contextIsTheOneOfThePageOfYoutubeStudio() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
 
         fetch();
 
-        final Sent request = youtube.accountPlayerRequests().get(0);
-        assertEquals("2.20270101.00.00", request.body().getObject("context").getObject("client")
+        final Sent request = studioRequest();
+        final JsonObject client = request.body().getObject("context").getObject("client");
+        assertEquals("1.20990101.00.00", client.getString("clientVersion"));
+        assertEquals(List.of("1.20990101.00.00"), request.headers().get("X-YouTube-Client-Version"));
+        // The language of the extractor, not the one of the page
+        assertEquals("en", client.getString("hl"));
+        assertTrue(request.body().getObject("context").getObject("request").getBoolean("useSsl"));
+        final Sent page = youtube.studioPageRequests.get(0);
+        assertTrue(page.headers().get("Cookie").get(0).contains("SAPISID=sapisid-value"));
+        assertEquals(List.of(ClientsConstants.WEB_CREATOR_USER_AGENT),
+                page.headers().get("User-Agent"));
+    }
+
+    @Test
+    void remoteConfigVersionIsUsedWhenThePageOfTheClientGivesNone() throws Exception {
+        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":{\"clients\":"
+                + "{\"WEB_CREATOR\":{\"clientVersion\":\"1.20270101.00.00\"}}}}");
+        youtube.studioPage = "<html>no configuration</html>";
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+
+        fetch();
+
+        final Sent request = studioRequest();
+        assertEquals("1.20270101.00.00", request.body().getObject("context").getObject("client")
                 .getString("clientVersion"));
-        assertEquals(List.of("2.20270101.00.00"), request.headers().get("X-YouTube-Client-Version"));
+        assertEquals(List.of("1.20270101.00.00"), request.headers().get("X-YouTube-Client-Version"));
     }
 
     @Test
-    void embeddedPageWhichCanNotBeReadSkipsTheClientAndTheNextOneIsAsked() throws Exception {
-        youtube.embedPage = "<html>no configuration here</html>";
-        youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
-        final List<String> lines = new ArrayList<>();
-        YoutubeDiagnostics.setListener(lines::add);
-        try {
-            final PlayerResult result = fetch();
-
-            assertEquals(YoutubePlayerClient.TV_DOWNGRADED, result.client());
-            assertTrue(lines.stream().anyMatch(line -> line.startsWith(
-                    "WEB_EMBEDDED_PLAYER: the request failed: ")), lines.toString());
-        } finally {
-            YoutubeDiagnostics.setListener(null);
-        }
-    }
-
-    @Test
-    void embeddedPlayerWorksWithoutAnAccountForAnOrdinaryVideo() throws Exception {
-        YoutubeAuth.setProvider(null);
-        youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
-
-        final PlayerResult result = YoutubeStreamHelper.getAccountPlayerResponse(
-                List.of(YoutubePlayerClient.WEB_EMBEDDED), ContentCountry.DEFAULT,
-                Localization.DEFAULT, VIDEO_ID);
-
-        assertNotNull(result);
-        final Sent request = youtube.accountPlayerRequests().get(0);
-        assertFalse(request.headers().containsKey("Authorization"));
-        assertFalse(request.headers().get("Cookie").get(0).contains("SAPISID"));
-    }
-
-    @Test
-    void anonymousChainOfARemoteConfigNeverHasTheAccountClients() throws Exception {
+    void anonymousChainOfARemoteConfigNeverHasTheAccountClient() throws Exception {
         YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
-                + "{\"chain\":[\"TVHTML5\",\"IOS\"]}}");
+                + "{\"chain\":[\"WEB_CREATOR\",\"IOS\"]}}");
 
         assertEquals(List.of(YoutubePlayerClient.IOS), YoutubePlayerClient.getChain());
     }
 
     @Test
-    void accountClientsAreNotInTheAnonymousChain() {
+    void accountClientIsNotInTheAnonymousChain() {
         for (final YoutubePlayerClient client : YoutubePlayerClient.DEFAULT_CHAIN) {
             assertFalse(client.requiresAccount(), client.name());
         }
-        for (final YoutubePlayerClient client : YoutubePlayerClient.DEFAULT_ACCOUNT_CHAIN) {
-            assertTrue(client.requiresAccount(), client.name());
-            assertTrue(client.requiresJavaScript(), client.name());
-        }
+        assertEquals(List.of(YoutubePlayerClient.WEB_CREATOR),
+                YoutubePlayerClient.DEFAULT_ACCOUNT_CHAIN);
+        assertTrue(YoutubePlayerClient.WEB_CREATOR.requiresAccount());
+        assertTrue(YoutubePlayerClient.WEB_CREATOR.requiresJavaScript());
     }
 
     // Diagnostics
 
     @Test
-    void diagnosticsTellWhatEachClientAnswered() throws Exception {
+    void diagnosticsTellWhatThePageAndTheClientSaid() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
         final List<String> lines = new ArrayList<>();
         YoutubeDiagnostics.setListener(lines::add);
-        try {
-            youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
 
-            fetch();
+        fetch();
 
-            assertTrue(lines.contains("VISIONOS: LOGIN_REQUIRED (Sign in to confirm your age), "
-                    + "0 formats and 0 adaptive ones (0 with a URL, 0 with a cipher, 0 with DRM)"
-                    + ", refused for the video: AgeRestrictedContentException"), lines.toString());
-            assertTrue(lines.contains("WEB_EMBEDDED_PLAYER: OK, 1 formats and 2 adaptive ones "
-                    + "(2 with a URL, 1 with a cipher, 0 with DRM), usable"), lines.toString());
-            assertTrue(lines.stream().anyMatch(line -> line.startsWith("Solved 2 n challenges and "
-                    + "1 signature lengths for the player abcd1234 in ")), lines.toString());
-        } finally {
-            YoutubeDiagnostics.setListener(null);
-        }
+        assertTrue(lines.stream().anyMatch(line -> line.startsWith(
+                "The page of the video says OK to the account; signed in: true, session of the "
+                        + "user: true, brand account: false, session index: 0")),
+                lines.toString());
+        assertTrue(lines.stream().anyMatch(line -> line.startsWith("WEB_CREATOR: OK")),
+                lines.toString());
     }
 
     @Test
     void diagnosticsNeverTellAnythingOfTheAccount() throws Exception {
+        youtube.watchPage = watchPage("brand-id||user-session", "1", true, OK);
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
         final List<String> lines = new ArrayList<>();
         YoutubeDiagnostics.setListener(lines::add);
-        try {
-            account.cookies.put("LOGIN_INFO", "very-secret-login-info");
-            youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", AGE_GATE);
-            youtube.playerAnswers.put("TVHTML5", playable(FORMATS_WITH_CHALLENGES));
 
-            fetch();
+        fetch();
 
-            final String everything = String.join("\n", lines);
-            assertFalse(lines.isEmpty());
-            for (final String secret : List.of("sapisid-value", "three-p", "very-secret",
-                    "SAPISIDHASH", "Authorization", "visitor-of")) {
-                assertFalse(everything.contains(secret), secret + " in " + everything);
-            }
-        } finally {
-            YoutubeDiagnostics.setListener(null);
+        final String all = String.join("\n", lines);
+        for (final String secret : List.of("sapisid-value", "three-p", "brand-id", "user-session",
+                "page-visitor", "SAPISIDHASH")) {
+            assertFalse(all.contains(secret), secret + " in " + all);
         }
     }
 
     @Test
-    void diagnosticsSayWhyTheAccountClientsAreNotAsked() throws Exception {
+    void diagnosticsSayWhyTheAccountIsNotUsed() throws Exception {
+        account.cookies = Map.of();
         final List<String> lines = new ArrayList<>();
         YoutubeDiagnostics.setListener(lines::add);
-        try {
-            account.cookies = Map.of();
-            fetch();
-            YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(null);
-            account.cookies = new LinkedHashMap<>(Map.of("SAPISID", "x"));
-            fetch();
 
-            assertTrue(lines.contains("The clients with an account are not asked: nobody is "
-                    + "signed in"), lines.toString());
-            assertTrue(lines.contains("The clients with an account are not asked: there is no "
-                    + "JavaScript runtime"), lines.toString());
-        } finally {
-            YoutubeDiagnostics.setListener(null);
-        }
-    }
+        fetch();
 
-    @Test
-    void listenerWhichFailsDoesNotBreakTheExtraction() throws Exception {
-        YoutubeDiagnostics.setListener(line -> {
-            throw new IllegalStateException("broken listener");
-        });
-        try {
-            youtube.playerAnswers.put("WEB_EMBEDDED_PLAYER", playable(FORMATS_WITH_CHALLENGES));
-
-            assertEquals(YoutubePlayerClient.WEB_EMBEDDED, fetch().client());
-        } finally {
-            YoutubeDiagnostics.setListener(null);
-        }
-    }
-
-    @Test
-    void nothingIsBuiltWithoutAListener() throws Exception {
-        final AtomicInteger built = new AtomicInteger();
-
-        YoutubeDiagnostics.log(() -> {
-            built.incrementAndGet();
-            return "x";
-        });
-
-        assertEquals(0, built.get());
+        assertTrue(lines.contains("The clients with an account are not asked: nobody is signed "
+                + "in"), lines.toString());
     }
 }

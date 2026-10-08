@@ -60,31 +60,23 @@ class YoutubePlayerClientTest {
     }
 
     @Test
-    void accountClientsAreRecognizedFromTheirStreamingUrls() {
-        assertEquals(Optional.of(YoutubePlayerClient.WEB_EMBEDDED), YoutubePlayerClient
-                .ofStreamingUrl("https://x.googlevideo.com/videoplayback?a=1&c=WEB_EMBEDDED_PLAYER"
-                        + "&b=2"));
-        assertEquals(Optional.of(YoutubePlayerClient.TV_DOWNGRADED), YoutubePlayerClient
-                .ofStreamingUrl("https://x.googlevideo.com/videoplayback?a=1&c=TVHTML5"));
+    void accountClientIsRecognizedFromItsStreamingUrls() {
+        assertEquals(Optional.of(YoutubePlayerClient.WEB_CREATOR), YoutubePlayerClient
+                .ofStreamingUrl("https://x.googlevideo.com/videoplayback?a=1&c=WEB_CREATOR"));
     }
 
     @Test
-    void onlyTheAccountClientsNeedAnAccountAndTheJavaScriptPlayer() {
+    void onlyTheAccountClientNeedsAnAccountAndTheJavaScriptPlayer() {
         for (final YoutubePlayerClient client : YoutubePlayerClient.values()) {
-            final boolean account = client == YoutubePlayerClient.WEB_EMBEDDED
-                    || client == YoutubePlayerClient.TV_DOWNGRADED;
+            final boolean account = client == YoutubePlayerClient.WEB_CREATOR;
             assertEquals(account, client.requiresAccount(), client.name());
             assertEquals(account, client.requiresJavaScript(), client.name());
         }
     }
 
     @Test
-    void onlyTheEmbeddedPlayerUsesTheUserAgentOfTheBrowser() {
-        for (final YoutubePlayerClient client : YoutubePlayerClient.values()) {
-            assertEquals(client == YoutubePlayerClient.WEB_EMBEDDED, client.usesBrowserUserAgent(),
-                    client.name());
-        }
-        assertEquals("Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-                YoutubePlayerClient.TV_DOWNGRADED.getUserAgent(null));
+    void youtubeStudioHasTheUserAgentOfItsBrowser() {
+        assertEquals(ClientsConstants.WEB_CREATOR_USER_AGENT,
+                YoutubePlayerClient.WEB_CREATOR.getUserAgent(null));
     }
 }

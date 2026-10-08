@@ -248,10 +248,8 @@ public final class YoutubeStreamHelper {
         }
 
         // The clients which take an account are only asked once the others refused the video
-        final PlayerResult withAccount = getAccountPlayerResponse(
-                YoutubePlayerClient.getAccountChain(), contentCountry, localization, videoId);
-        // If none of them can either, the refusal of the first chain says more
-        return withAccount != null ? withAccount : result;
+        return getAccountPlayerResponse(result, YoutubePlayerClient.getAccountChain(),
+                localization, videoId);
     }
 
     /**
@@ -277,35 +275,73 @@ public final class YoutubeStreamHelper {
     }
 
     /**
-     * Gets the {@code player} response of a video from the clients which take an account, trying
-     * them in order until one returns streams which can be used, and solves the challenges of its
-     * streams.
+     * Gets the {@code player} response of a video as the account of the signed in user, after the
+     * clients which take no account refused it.
      *
-     * @return the response, or {@code null} if none of the clients could be used
+     * <p>
+     * The page of the video is requested as the account first. It says whether YouTube takes the
+     * cookies for a signed in user and whether the account may watch the video, and it has the
+     * session which the requests of the account must agree with, see
+     * {@link YoutubeAccountSession}. If the account may watch the video, the clients which take an
+     * account are asked for its streams with that session, and the challenges of their streams
+     * are solved with the JavaScript player.
+     * </p>
+     *
+     * @param refused the answer of the clients which take no account
+     * @param clients the clients which take an account, in the order in which they are tried
+     * @return the response of the first client which can be used, otherwise {@code refused}, with
+     * the reason of the page of the video if it gives one, as no client does better for the
+     * account than its own page
      */
-    @Nullable
-    static PlayerResult getAccountPlayerResponse(@Nonnull final List<YoutubePlayerClient> clients,
-                                                 @Nonnull final ContentCountry contentCountry,
+    @Nonnull
+    static PlayerResult getAccountPlayerResponse(@Nonnull final PlayerResult refused,
+                                                 @Nonnull final List<YoutubePlayerClient> clients,
                                                  @Nonnull final Localization localization,
                                                  @Nonnull final String videoId)
             throws IOException, ExtractionException {
+        final YoutubeAccountSession session;
+        try {
+            // As the browser of the clients which take an account, which is the same for all
+            session = YoutubeAccountSession.fetch(videoId,
+                    clients.isEmpty() ? "" : clients.get(0).getUserAgent(localization),
+                    localization);
+        } catch (final ParsingException e) {
+            YoutubeDiagnostics.log(() -> "The page of the video could not be read as the "
+                    + "account: " + e.getMessage());
+            return refused;
+        }
+        YoutubeDiagnostics.log(() -> describe(session));
+
+        // The page says it when the cookies are not those of a session any more
+        YoutubeAuth.checkSessionIsAccepted(session.playerResponse());
+        if (!session.loggedIn()) {
+            return refused;
+        }
+
+        if (!session.isPlayable()) {
+            final Failure pageFailure = findFailure(refused.client(), session.playerResponse(),
+                    videoId);
+            return pageFailure == null ? refused : new PlayerResult(refused.client(),
+                    refused.playerResponse(), refused.cpn(), pageFailure.exception());
+        }
+
         for (final YoutubePlayerClient client : clients) {
             final String cpn = generateContentPlaybackNonce();
-            final JsonObject response;
-            try {
-                response = requestAccountPlayerResponse(client, contentCountry, localization,
-                        videoId, cpn);
-            } catch (final ParsingException e) {
-                // What this client needs could not be read, which says nothing about the others
-                YoutubeDiagnostics.log(() -> client.getClientName() + ": the request failed: "
-                        + e.getMessage());
-                continue;
-            }
-
+            final JsonObject response = requestAccountPlayerResponse(client, session,
+                    localization, videoId);
             final Failure failure = findFailure(client, response, videoId);
             YoutubeDiagnostics.log(() -> describe(client, response, failure));
             if (failure != null) {
                 continue;
+            }
+            removeFormatsWithoutAnAddress(response.getObject(STREAMING_DATA));
+            if (client.hasOnlyMuxedFormats()) {
+                response.getObject(STREAMING_DATA).remove(ADAPTIVE_FORMATS);
+                if (response.getObject(STREAMING_DATA).getArray(FORMATS).isEmpty()) {
+                    YoutubeDiagnostics.log(() -> client.getClientName()
+                            + ": none of its streams can be played without a proof of origin");
+                    continue;
+                }
             }
 
             try {
@@ -325,161 +361,113 @@ public final class YoutubeStreamHelper {
             }
             return new PlayerResult(client, response, cpn, null);
         }
-        return null;
+        return refused;
     }
 
     /**
-     * Requests the {@code player} response of a client which takes an account, the way the
-     * official client does: from the website, with the cookies and the proof of the account, and
-     * the signature timestamp of the JavaScript player which tells how its streams are scrambled.
+     * Requests the {@code player} response of a client which takes an account, as yt-dlp does.
      *
      * <p>
-     * The embedded player is a page which YouTube serves for the sites which embed videos, and
-     * its request has to say what the page says about itself, which is read from the page. The
-     * television client sends little else than who it is.
+     * The context of the client is the one which its own page gives to the account, such as the
+     * one of YouTube Studio, with the language and the time zone of the extractor, or the one of
+     * the client if its page has none. The request has the signature timestamp of the JavaScript
+     * player which tells how the streams are scrambled, and the headers of the session which the
+     * page of the video gave to the account.
      * </p>
      */
     @Nonnull
     private static JsonObject requestAccountPlayerResponse(
             @Nonnull final YoutubePlayerClient client,
-            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final YoutubeAccountSession session,
             @Nonnull final Localization localization,
-            @Nonnull final String videoId,
-            @Nonnull final String cpn) throws IOException, ExtractionException {
+            @Nonnull final String videoId) throws IOException, ExtractionException {
         final InnertubeClientRequestInfo info = client.createRequestInfo();
-        final String embedUrl = client.getEmbedUrl();
+        final String userAgent = client.getUserAgent(localization);
 
-        final JsonObject context;
-        final Map<String, List<String>> headers = new HashMap<>();
-        final JsonObject playbackContext = new JsonObject();
-        playbackContext.put("html5Preference", "HTML5_PREF_WANTS");
-
-        if (embedUrl != null) {
-            final YoutubeEmbedConfig page = fetchEmbedConfig(videoId, embedUrl, localization);
-            context = page.context();
-            final JsonObject clientContext = context.getObject("client");
-            if (client.isVersionSetRemotely()) {
-                clientContext.put("clientVersion", info.clientInfo.clientVersion);
-            }
-            clientContext.put("hl", localization.getLocalizationCode());
-            clientContext.put("timeZone", "UTC");
-            clientContext.put("utcOffsetMinutes", 0);
-            if (!context.has("thirdParty")) {
-                context.put("thirdParty", new JsonObject());
-            }
-            context.getObject("thirdParty").put("embedUrl", embedUrl);
-
-            headers.put("X-YouTube-Client-Name", List.of(page.clientId()));
-            if (page.visitorData() != null) {
-                headers.put("X-Goog-Visitor-Id", List.of(page.visitorData()));
-            }
-            final String userAgent = clientContext.getString("userAgent");
-            if (userAgent != null) {
-                headers.put("User-Agent", List.of(userAgent));
-            }
-            if (page.encryptedHostFlags() != null) {
-                playbackContext.put("encryptedHostFlags", page.encryptedHostFlags());
-            }
-        } else {
+        final JsonObject config = YoutubeAccountSession.fetchClientConfig(
+                client.getConfigPageUrl(), userAgent, localization);
+        final JsonObject context = config.getObject("INNERTUBE_CONTEXT");
+        if (!context.getObject("client").has("clientName")) {
             final JsonObject clientContext = new JsonObject();
             clientContext.put("clientName", info.clientInfo.clientName);
             clientContext.put("clientVersion", info.clientInfo.clientVersion);
-            clientContext.put("userAgent", info.clientInfo.userAgent);
-            clientContext.put("hl", localization.getLocalizationCode());
-            clientContext.put("timeZone", "UTC");
-            clientContext.put("utcOffsetMinutes", 0);
-            context = new JsonObject();
+            context.clear();
             context.put("client", clientContext);
-
-            headers.put("X-YouTube-Client-Name", List.of(info.clientInfo.clientId));
-            headers.put("User-Agent", List.of(client.getUserAgent(localization)));
-            headers.put("X-Goog-Visitor-Id", List.of(getAccountVisitorData(localization,
-                    contentCountry)));
         }
-        headers.put("X-YouTube-Client-Version", List.of(embedUrl != null
-                ? context.getObject("client").getString("clientVersion",
-                info.clientInfo.clientVersion)
-                : info.clientInfo.clientVersion));
-        headers.put("Cookie", List.of(generateConsentCookie()));
+        final JsonObject clientContext = context.getObject("client");
+        // The browser is the one which the streams are requested with, whatever the page says
+        clientContext.put("userAgent", userAgent);
+        clientContext.put("hl", localization.getLanguageCode());
+        clientContext.put("timeZone", "UTC");
+        clientContext.put("utcOffsetMinutes", 0);
 
-        final String onBehalfOfUser = YoutubeAuth.getOnBehalfOfUser();
-        if (onBehalfOfUser != null) {
-            if (!context.has("user")) {
-                context.put("user", new JsonObject());
-            }
-            context.getObject("user").put("onBehalfOfUser", onBehalfOfUser);
-        }
-
+        final JsonObject contentPlaybackContext = new JsonObject();
+        contentPlaybackContext.put("html5Preference", "HTML5_PREF_WANTS");
         try {
-            playbackContext.put("signatureTimestamp",
+            contentPlaybackContext.put("signatureTimestamp",
                     YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId));
         } catch (final ParsingException ignored) {
             // The streams which need it are the ones which can't be used, the others are fine
         }
-
-        final JsonObject contentPlaybackContext = new JsonObject();
-        contentPlaybackContext.putAll(playbackContext);
-        final JsonObject playbackContextWrapper = new JsonObject();
-        playbackContextWrapper.put("contentPlaybackContext", contentPlaybackContext);
+        final JsonObject playbackContext = new JsonObject();
+        playbackContext.put("contentPlaybackContext", contentPlaybackContext);
 
         final JsonObject bodyObject = new JsonObject();
         bodyObject.put("context", context);
         bodyObject.put("videoId", videoId);
-        bodyObject.put("playbackContext", playbackContextWrapper);
+        bodyObject.put("playbackContext", playbackContext);
         bodyObject.put("contentCheckOk", true);
         bodyObject.put("racyCheckOk", true);
 
-        // The cookies and the proof of the account, with the origin of the page
-        final Map<String, List<String>> accountHeaders = new HashMap<>(
-                YoutubeAuth.addAccount(headers, YoutubeAuth.YOUTUBE_ORIGIN));
-        accountHeaders.put("Origin", List.of(YoutubeAuth.YOUTUBE_ORIGIN));
+        final Object clientId = config.get("INNERTUBE_CONTEXT_CLIENT_NAME");
+        final Map<String, List<String>> headers = new HashMap<>();
+        headers.put("X-YouTube-Client-Name", List.of(clientId != null
+                ? String.valueOf(clientId) : info.clientInfo.clientId));
+        headers.put("X-YouTube-Client-Version", List.of(clientContext.getString("clientVersion",
+                info.clientInfo.clientVersion)));
+        headers.put("X-Goog-Visitor-Id", List.of(session.visitorData()));
+        headers.put("User-Agent", List.of(userAgent));
+        headers.put("Cookie", List.of(generateConsentCookie()));
+        final Map<String, List<String>> accountHeaders = YoutubeAuth.addAccount(headers,
+                YoutubeAuth.YOUTUBE_ORIGIN, session);
 
         final byte[] body = JsonWriter.string(bodyObject).getBytes(StandardCharsets.UTF_8);
         final String url = YOUTUBEI_V1_URL + PLAYER + "?" + DISABLE_PRETTY_PRINT_PARAMETER;
-
-        final JsonObject response = YoutubeRetry.withRetry(() ->
+        return YoutubeRetry.withRetry(() ->
                 JsonUtils.toJsonObject(getValidJsonResponseBody(
                         YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
                                 url, accountHeaders, body, localization)))));
-        YoutubeAuth.checkSessionIsAccepted(response);
-        return response;
     }
 
     /**
-     * Gets what the page of the embedded player says about itself. The page is requested as the
-     * account, as it says things about who is signed in.
+     * Removes the formats which have no address, which YouTube only serves by the protocol which
+     * the extractor does not have (SABR). The clients which take an account have such formats
+     * next to those which can be used.
      */
-    @Nonnull
-    private static YoutubeEmbedConfig fetchEmbedConfig(@Nonnull final String videoId,
-                                                       @Nonnull final String embedUrl,
-                                                       @Nonnull final Localization localization)
-            throws IOException, ExtractionException {
-        final Map<String, List<String>> headers = new HashMap<>();
-        // The page which the video is said to be embedded in
-        headers.put("Referer", List.of(embedUrl));
-        headers.put("Cookie", List.of(generateConsentCookie()));
-        final Map<String, List<String>> pageHeaders = YoutubeAuth.addAccountCookies(headers);
-
-        final String html = YoutubeRetry.withRetry(() ->
-                YoutubeRetry.checkServerError(getDownloader().get(
-                        "https://www.youtube.com/embed/" + videoId + "?html5=1", pageHeaders,
-                        localization)).responseBody());
-        return YoutubeEmbedConfig.parse(html);
+    private static void removeFormatsWithoutAnAddress(@Nonnull final JsonObject streamingData) {
+        for (final String key : new String[]{FORMATS, ADAPTIVE_FORMATS}) {
+            final JsonArray formats = streamingData.getArray(key);
+            formats.removeIf(format -> !(format instanceof JsonObject)
+                    || !(((JsonObject) format).has("url")
+                    || ((JsonObject) format).has("signatureCipher")
+                    || ((JsonObject) format).has("cipher")));
+        }
     }
 
     /**
-     * Gets the visitor data of the browser which signed in, which is the one which the requests
-     * of the clients which take an account are made as, by asking as the account.
+     * Describes what the page of a video said to the account in a line, without anything which
+     * identifies the account.
      */
     @Nonnull
-    private static String getAccountVisitorData(@Nonnull final Localization localization,
-                                                @Nonnull final ContentCountry contentCountry)
-            throws IOException, ExtractionException {
-        final InnertubeClientRequestInfo web = InnertubeClientRequestInfo.ofWebClient();
-        web.clientInfo.clientVersion = getClientVersion();
-        final Map<String, List<String>> headers = YoutubeAuth.addAccount(getYouTubeHeaders(),
-                YoutubeAuth.YOUTUBE_ORIGIN);
-        return getVisitorData(web, localization, contentCountry, headers).value();
+    private static String describe(@Nonnull final YoutubeAccountSession session) {
+        final JsonObject playability = session.playerResponse().getObject(PLAYABILITY_STATUS);
+        return "The page of the video says " + playability.getString("status", "nothing")
+                + (playability.has("reason") ? " (" + playability.getString("reason") + ")" : "")
+                + " to the account; signed in: " + session.loggedIn()
+                + ", session of the user: " + (session.userSessionId() != null)
+                + ", brand account: " + (session.delegatedSessionId() != null)
+                + ", session index: " + session.sessionIndex()
+                + ", cookies of the visitor: " + session.browserCookies().keySet();
     }
 
     @Nonnull
@@ -606,12 +594,29 @@ public final class YoutubeStreamHelper {
         }
         return client.getClientName() + ": " + playability.getString("status", "no status")
                 + (playability.has("reason") ? " (" + playability.getString("reason") + ")" : "")
+                + " [logged_in=" + getLoggedIn(response) + "]"
                 + ", " + formats.size() + " formats and " + adaptiveFormats.size()
                 + " adaptive ones (" + withUrl + " with a URL, " + withCipher
                 + " with a cipher, " + withDrm + " with DRM)"
                 + (failure == null ? ", usable"
                 : ", " + (failure.clientLevel() ? "refused by the client" : "refused for the video")
                 + ": " + failure.exception().getClass().getSimpleName());
+    }
+
+    /**
+     * @return whether YouTube took the request as one of a signed in user, as the response says
+     * it, or {@code ?} if it does not
+     */
+    @Nonnull
+    private static String getLoggedIn(@Nonnull final JsonObject response) {
+        return response.getObject("responseContext").getArray("serviceTrackingParams")
+                .streamAsJsonObjects()
+                .filter(service -> "GFEEDBACK".equals(service.getString("service")))
+                .flatMap(service -> service.getArray("params").streamAsJsonObjects())
+                .filter(param -> "logged_in".equals(param.getString("key")))
+                .map(param -> param.getString("value", "?"))
+                .findFirst()
+                .orElse("?");
     }
 
     private static boolean hasFormatWithAnUrl(@Nonnull final JsonObject streamingData) {

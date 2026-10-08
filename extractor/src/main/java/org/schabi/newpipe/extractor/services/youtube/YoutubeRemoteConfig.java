@@ -41,7 +41,7 @@ import java.util.regex.Pattern;
  *   "revision": 7,
  *   "player": {
  *     "chain": ["VISIONOS", "IOS", "ANDROID_VR", "ANDROID"],
- *     "accountChain": ["WEB_EMBEDDED_PLAYER", "TVHTML5"],
+ *     "accountChain": ["WEB_CREATOR"],
  *     "clients": {
  *       "IOS": {
  *         "clientVersion": "20.10.4",

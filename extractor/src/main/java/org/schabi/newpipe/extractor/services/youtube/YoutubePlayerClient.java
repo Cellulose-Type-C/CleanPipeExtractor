@@ -24,11 +24,9 @@ import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.IOS
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.IOS_OS_VERSION;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.VISIONOS_CLIENT_VERSION;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.VISIONOS_DEVICE_MODEL;
-import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.TV_DOWNGRADED_CLIENT_VERSION;
-import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.TV_DOWNGRADED_USER_AGENT;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_CREATOR_CLIENT_VERSION;
+import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_CREATOR_USER_AGENT;
 import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.VISIONOS_VERSION;
-import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_EMBEDDED_CLIENT_VERSION;
-import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.WEB_EMBEDDED_EMBED_URL;
 
 /**
  * The InnerTube clients which can be asked for the {@code player} response of a video, and from
@@ -107,29 +105,21 @@ public enum YoutubePlayerClient {
             Traits.MOBILE),
 
     /**
-     * The player which other websites embed. It is allowed to play many videos which the website
-     * is not, and it takes an account, so it is the first one to be tried for a signed in user
-     * after the clients above refused a video, for instance an age restricted one. Its streams
-     * need the JavaScript player, see {@link YoutubeJavaScriptRuntime}.
+     * YouTube Studio, the website of the creators, which is the one which YouTube still serves
+     * the streams of age restricted videos to for a signed in user, where the app of the
+     * televisions and the embedded player are refused. It is asked for a signed in user after the
+     * clients above refused a video. Its streams need the JavaScript player, see
+     * {@link YoutubeJavaScriptRuntime}, and only its muxed stream (360p) can be played: the
+     * others are refused without a proof of origin ({@code poToken}), or are only served by the
+     * protocol which the extractor does not have (SABR). yt-dlp only offers that stream too.
      */
-    WEB_EMBEDDED(ClientsConstants.WEB_EMBEDDED_CLIENT_NAME,
-            new YoutubeClientProfile(WEB_EMBEDDED_CLIENT_VERSION, null, null, -1, null, true),
-            InnertubeClientRequestInfo::ofWebEmbeddedClient,
-            // The one of the browser, which is not sent
-            (profile, localization) -> "",
-            new Traits(true, true, WEB_EMBEDDED_EMBED_URL, true)),
-
-    /**
-     * The YouTube app of the televisions, in the version which still has streams which can be
-     * downloaded. It takes an account too, and also needs the JavaScript player.
-     */
-    TV_DOWNGRADED(ClientsConstants.TV_CLIENT_NAME,
-            new YoutubeClientProfile(TV_DOWNGRADED_CLIENT_VERSION, null, null, -1, null, true),
-            profile -> InnertubeClientRequestInfo.ofTvDowngradedClient(profile,
+    WEB_CREATOR(ClientsConstants.WEB_CREATOR_CLIENT_NAME,
+            new YoutubeClientProfile(WEB_CREATOR_CLIENT_VERSION, null, null, -1, null, true),
+            profile -> InnertubeClientRequestInfo.ofWebCreatorClient(profile,
                     profile.userAgent() != null ? profile.userAgent()
-                            : TV_DOWNGRADED_USER_AGENT),
-            (profile, localization) -> TV_DOWNGRADED_USER_AGENT,
-            new Traits(true, true, null, false));
+                            : WEB_CREATOR_USER_AGENT),
+            (profile, localization) -> WEB_CREATOR_USER_AGENT,
+            new Traits(true, true, "https://studio.youtube.com", true));
 
     /**
      * The clients which work without an account, in the order in which they are tried.
@@ -142,7 +132,7 @@ public enum YoutubePlayerClient {
      * user after those of {@link #DEFAULT_CHAIN} refused the video.
      */
     public static final List<YoutubePlayerClient> DEFAULT_ACCOUNT_CHAIN =
-            List.of(WEB_EMBEDDED, TV_DOWNGRADED);
+            List.of(WEB_CREATOR);
 
     /**
      * What sets a client apart from the others, apart from its values.
@@ -151,13 +141,14 @@ public enum YoutubePlayerClient {
      *                           one
      * @param requiresJavaScript whether its streaming URLs have challenges which are solved with
      *                           the JavaScript player
-     * @param embedUrl           the page which the video is said to be embedded in, or
-     *                           {@code null} if it is not an embedded player
-     * @param browserUserAgent   whether it is a browser, which uses the user agent which the
-     *                           requests of the application have, and not one of its own
+     * @param configPageUrl      the page which gives the context which the client sends, for the
+     *                           clients which take an account, or {@code null}
+     * @param onlyMuxedFormats   whether only its streams with the video and the audio in one can
+     *                           be played, as the others are refused without a proof of origin
+     *                           ({@code poToken}) which the extractor does not have
      */
     private record Traits(boolean requiresAccount, boolean requiresJavaScript,
-                          @Nullable String embedUrl, boolean browserUserAgent) {
+                          @Nullable String configPageUrl, boolean onlyMuxedFormats) {
         static final Traits MOBILE = new Traits(false, false, null, false);
     }
 
@@ -243,29 +234,20 @@ public enum YoutubePlayerClient {
     }
 
     /**
-     * @return the page which the video is said to be embedded in, or {@code null} if the client
-     * is not an embedded player
+     * @return the page which gives the context which the client sends, for the clients which take
+     * an account
      */
-    @Nullable
-    String getEmbedUrl() {
-        return traits.embedUrl();
+    @Nonnull
+    String getConfigPageUrl() {
+        return traits.configPageUrl() == null ? "" : traits.configPageUrl();
     }
 
     /**
-     * @return whether the client is a browser, whose streaming URLs are requested with the user
-     * agent which the application uses for websites. Then {@link #getUserAgent} is not it.
+     * @return whether only the streams of the client with the video and the audio in one can be
+     * played, so the others are not offered
      */
-    public boolean usesBrowserUserAgent() {
-        return traits.browserUserAgent();
-    }
-
-    /**
-     * @return whether a {@link YoutubeRemoteConfig} sets the version of the client, which then
-     * is used instead of the version which the client's page says, for the clients which have one
-     */
-    boolean isVersionSetRemotely() {
-        return YoutubeRemoteConfig.current().getOverride(this)
-                .map(override -> override.clientVersion() != null).orElse(false);
+    boolean hasOnlyMuxedFormats() {
+        return traits.onlyMuxedFormats();
     }
 
     /**

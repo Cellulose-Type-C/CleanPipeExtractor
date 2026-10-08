@@ -75,26 +75,19 @@ final class ClientsConstants {
     static final String ANDROID_OS_VERSION = "11";
     static final int ANDROID_SDK_VERSION = 30;
 
-    // Clients which take an account, and need the JavaScript player. They are only used after the
-    // others refused a video, see YoutubePlayerClient. The versions are the ones of yt-dlp.
+    // The client which takes an account, and needs the JavaScript player. It is only used after
+    // the others refused a video, see YoutubePlayerClient. The values are the ones of yt-dlp.
 
-    // WEB_EMBEDDED_PLAYER client fields: the player which other sites embed
+    // WEB_CREATOR (YouTube Studio) client fields
 
-    static final String WEB_EMBEDDED_CLIENT_ID = "56";
-    static final String WEB_EMBEDDED_CLIENT_NAME = "WEB_EMBEDDED_PLAYER";
-    static final String WEB_EMBEDDED_CLIENT_VERSION = "2.20260708.00.00";
+    static final String WEB_CREATOR_CLIENT_ID = "62";
+    static final String WEB_CREATOR_CLIENT_NAME = "WEB_CREATOR";
+    static final String WEB_CREATOR_CLIENT_VERSION = "1.20260708.06.00";
     /**
-     * The page which the video is said to be embedded in, which can be any which is not one of
-     * YouTube.
+     * The browser which YouTube Studio is used in. It is the same for the pages, the requests to
+     * the API and the streams, as they belong together.
      */
-    static final String WEB_EMBEDDED_EMBED_URL = "https://www.reddit.com/";
-
-    // TVHTML5 client fields, in the older version which still gives streams which can be
-    // downloaded, as the newest only gives streaming which needs SABR
-
-    static final String TV_CLIENT_ID = "7";
-    static final String TV_CLIENT_NAME = "TVHTML5";
-    static final String TV_DOWNGRADED_CLIENT_VERSION = "5.20260707";
-    static final String TV_DOWNGRADED_USER_AGENT =
-            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version";
+    static final String WEB_CREATOR_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                    + "Chrome/152.0.0.0 Safari/537.36";
 }

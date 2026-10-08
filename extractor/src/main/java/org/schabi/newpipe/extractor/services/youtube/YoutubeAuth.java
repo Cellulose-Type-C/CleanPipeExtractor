@@ -198,6 +198,54 @@ final class YoutubeAuth {
     }
 
     /**
+     * Adds the account to the headers of a request of the {@code player}, with what the page of
+     * the video said about the session of the account, so that all of the parts of the request
+     * belong together. It is what the website does, and what yt-dlp does.
+     *
+     * @param headers the headers of the request, which are not changed
+     * @param origin  the origin of the website which is requested
+     * @param session what the page of the video said to the account
+     * @return the headers of the request with the account, or {@code headers} if nobody is signed
+     * in
+     */
+    @Nonnull
+    static Map<String, List<String>> addAccount(@Nonnull final Map<String, List<String>> headers,
+                                                @Nonnull final String origin,
+                                                @Nonnull final YoutubeAccountSession session) {
+        final Map<String, String> cookies = getValidCookies();
+        if (cookies.isEmpty()) {
+            return headers;
+        }
+        final String authorization = createAuthorization(cookies, origin,
+                epochSecondsClock.getAsLong(), session.userSessionId());
+        if (authorization == null) {
+            return headers;
+        }
+
+        // The cookies of the visitor which the page gave go with its visitor data, and those of
+        // the account win over them
+        final Map<String, String> allCookies = new LinkedHashMap<>(session.browserCookies());
+        allCookies.putAll(cookies);
+
+        final Map<String, List<String>> result = new HashMap<>(headers);
+        result.put("Cookie", List.of(mergeCookies(headers.get("Cookie"), allCookies)));
+        result.put("Authorization", List.of(authorization));
+        result.put("X-Origin", List.of(origin));
+        result.put("Origin", List.of(origin));
+        if (session.delegatedSessionId() != null) {
+            result.put("X-Goog-PageId", List.of(session.delegatedSessionId()));
+        }
+        if (session.delegatedSessionId() != null || session.sessionIndex() != null) {
+            result.put("X-Goog-AuthUser", List.of(String.valueOf(
+                    session.sessionIndex() != null ? session.sessionIndex() : 0)));
+        }
+        if (session.loggedIn()) {
+            result.put("X-Youtube-Bootstrap-Logged-In", List.of("true"));
+        }
+        return result;
+    }
+
+    /**
      * Adds the cookies of the account to the headers of the request of a page, without the proof
      * of the account which the requests of the API have.
      *
@@ -256,12 +304,34 @@ final class YoutubeAuth {
     static String createAuthorization(@Nonnull final Map<String, String> cookies,
                                       @Nonnull final String origin,
                                       final long epochSeconds) {
+        return createAuthorization(cookies, origin, epochSeconds, null);
+    }
+
+    /**
+     * Creates the value of the {@code Authorization} header of a request, for the session of a
+     * user if it is known.
+     *
+     * <p>
+     * With a session, the session goes first in what is hashed, and the hash is followed by
+     * {@code _u}: {@code SAPISIDHASH <time>_<sha1("<session> <time> <cookie> <origin>")>_u}.
+     * </p>
+     *
+     * @param userSessionId the session of the user, or {@code null} for none
+     * @return the header value, or {@code null} if there is none of the cookies
+     */
+    @Nullable
+    static String createAuthorization(@Nonnull final Map<String, String> cookies,
+                                      @Nonnull final String origin,
+                                      final long epochSeconds,
+                                      @Nullable final String userSessionId) {
+        final boolean withSession = userSessionId != null && !userSessionId.isEmpty();
         final List<String> parts = new ArrayList<>();
         HASHED_COOKIES.forEach((cookieName, scheme) -> {
             final String value = cookies.get(cookieName);
             if (value != null && !value.isEmpty()) {
-                parts.add(scheme + " " + epochSeconds + "_"
-                        + sha1Hex(epochSeconds + " " + value + " " + origin));
+                final String hash = sha1Hex((withSession ? userSessionId + " " : "")
+                        + epochSeconds + " " + value + " " + origin);
+                parts.add(scheme + " " + epochSeconds + "_" + hash + (withSession ? "_u" : ""));
             }
         });
         return parts.isEmpty() ? null : String.join(" ", parts);

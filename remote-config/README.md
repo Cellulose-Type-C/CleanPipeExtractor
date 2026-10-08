@@ -24,9 +24,9 @@ playability status of `UNPLAYABLE`, for a client whose version it no longer acce
    wrong value is not fixed by the next release of the application but by another revision.
 
 A client which YouTube broke altogether is switched off by leaving it out of `player.chain`.
-The clients which take an account (`WEB_EMBEDDED_PLAYER` and `TVHTML5`), which are only asked for a
-signed in user after the others refused a video, are listed in `player.accountChain`, which can be
-empty to not use them at all.
+The client which takes an account (`WEB_CREATOR`, YouTube Studio), which is only asked for a signed in user after the
+others refused a video, is listed in `player.accountChain`, which can be empty to not use it at
+all.
 `"muxedFormats": false` stops using only its streams with video and audio in one.
 
 ## Safety
