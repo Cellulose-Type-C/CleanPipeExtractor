@@ -12,13 +12,7 @@ If you're using Gradle, you could add NewPipe Extractor as a dependency with the
 
 1. Add `maven { url 'https://jitpack.io' }` to the `repositories` in your `build.gradle`.
 2. Add `implementation 'com.github.teamnewpipe:NewPipeExtractor:INSERT_VERSION_HERE'` to the `dependencies` in your `build.gradle`. Replace `INSERT_VERSION_HERE` with the [latest release](https://github.com/TeamNewPipe/NewPipeExtractor/releases/latest).
-3. If you are using tools to minimize your project, make sure to keep the files below, by e.g. adding the following lines to your proguard file:
- ```
-## Rules for NewPipeExtractor
--keep class org.mozilla.javascript.** { *; }
--keep class org.mozilla.classfile.ClassFileWriter
--dontwarn org.mozilla.javascript.tools.**
-```
+3. YouTube streams need their JavaScript challenges solved, which needs a modern JavaScript engine (Rhino can not run the solver). Give it a `YoutubeJavaScriptRuntime` with `YoutubeService.setJavaScriptRuntime`, such as one built on QuickJS. Without one, only the streams which have no challenges can be used.
 
 > [!NOTE]
 > To use NewPipe Extractor in Android projects with a `minSdk` below 33, [core library desugaring](https://developer.android.com/studio/write/java8-support#library-desugaring) with the `desugar_jdk_libs_nio` artifact is required.

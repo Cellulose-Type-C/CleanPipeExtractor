@@ -4,7 +4,6 @@ import com.grack.nanojson.JsonArray;
 import com.grack.nanojson.JsonObject;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
-import org.schabi.newpipe.extractor.utils.JavaScript;
 import org.schabi.newpipe.extractor.utils.Parser;
 
 import javax.annotation.Nonnull;
@@ -50,7 +49,7 @@ public final class YoutubeJavaScriptPlayerManager {
 
     private static final YoutubeJavaScriptPlayerCache CACHE = new YoutubeJavaScriptPlayerCache(
             YoutubeJavaScriptExtractor::extractJavaScriptPlayerCode,
-            new DefaultProcessor(),
+            YoutubeSignatureUtils::getSignatureTimestamp,
             PLAYER_TIME_TO_LIVE,
             PLAYER_REFRESH_RETRY_DELAY,
             EXTRACTION_FAILURE_TIME_TO_LIVE,
@@ -58,9 +57,8 @@ public final class YoutubeJavaScriptPlayerManager {
 
     /**
      * Solves the challenges with a program which runs in the {@link YoutubeJavaScriptRuntime} of
-     * the application, if it has set one, which is what works with the current players. Without
-     * one, the functions are found with regular expressions and run with Rhino, which only works
-     * with some players.
+     * the application. Without one they can not be solved, as the current players need a modern
+     * JavaScript engine.
      */
     private static final YoutubeChallengeSolver SOLVER = new YoutubeChallengeSolver(
             new PlayerSource(), System::nanoTime);
@@ -90,49 +88,6 @@ public final class YoutubeJavaScriptPlayerManager {
         public String download(@Nonnull final YoutubeChallengeSolver.Player player)
                 throws ParsingException {
             return YoutubeJavaScriptExtractor.downloadJavaScriptCode(player.url());
-        }
-    }
-
-    /**
-     * Extracts the data from the real player code with the YouTube utilities.
-     */
-    private static final class DefaultProcessor implements YoutubeJavaScriptPlayerCache.Processor {
-        @Nonnull
-        @Override
-        public String extractSignatureTimestamp(@Nonnull final String playerCode)
-                throws ParsingException {
-            return YoutubeSignatureUtils.getSignatureTimestamp(playerCode);
-        }
-
-        @Nonnull
-        @Override
-        public String extractSignatureFunction(@Nonnull final String playerCode)
-                throws ParsingException {
-            return YoutubeSignatureUtils.getDeobfuscationCode(playerCode);
-        }
-
-        @Nonnull
-        @Override
-        public YoutubeJavaScriptPlayerCache.ThrottlingFunction extractThrottlingFunction(
-                @Nonnull final String playerCode) throws ParsingException {
-            final String name =
-                    YoutubeThrottlingParameterUtils.getDeobfuscationFunctionName(playerCode);
-            return new YoutubeJavaScriptPlayerCache.ThrottlingFunction(name,
-                    YoutubeThrottlingParameterUtils.getDeobfuscationFunction(playerCode, name));
-        }
-
-        @Override
-        public String runSignatureFunction(@Nonnull final String function,
-                                           @Nonnull final String obfuscatedSignature) {
-            return JavaScript.run(function, YoutubeSignatureUtils.DEOBFUSCATION_FUNCTION_NAME,
-                    obfuscatedSignature);
-        }
-
-        @Override
-        public String runThrottlingFunction(
-                @Nonnull final YoutubeJavaScriptPlayerCache.ThrottlingFunction function,
-                @Nonnull final String obfuscatedParameter) {
-            return JavaScript.run(function.code(), function.name(), obfuscatedParameter);
         }
     }
 
@@ -181,21 +136,19 @@ public final class YoutubeJavaScriptPlayerManager {
      *                            spoof better official YouTube clients)
      * @param obfuscatedSignature the obfuscated signature of a streaming URL
      * @return the deobfuscated signature
-     * @throws ParsingException if the extraction of the base JavaScript player file or the
-     * signature deobfuscation function failed
+     * @throws ParsingException if there is no {@link YoutubeJavaScriptRuntime}, or the
+     * signature could not be deobfuscated
      */
     @Nonnull
     public static String deobfuscateSignature(@Nonnull final String videoId,
                                               @Nonnull final String obfuscatedSignature)
             throws ParsingException {
-        if (SOLVER.isAvailable()) {
-            try {
-                return SOLVER.solveSignature(videoId, obfuscatedSignature);
-            } catch (final IOException | ExtractionException e) {
-                throw asParsingException("Could not deobfuscate the signature", e);
-            }
+        requireRuntime();
+        try {
+            return SOLVER.solveSignature(videoId, obfuscatedSignature);
+        } catch (final IOException | ExtractionException e) {
+            throw asParsingException("Could not deobfuscate the signature", e);
         }
-        return CACHE.deobfuscateSignature(videoId, obfuscatedSignature);
     }
 
     /**
@@ -213,15 +166,8 @@ public final class YoutubeJavaScriptPlayerManager {
      *
      * <p>
      * As throttling parameters can be common between multiple streaming URLs of the same player
-     * response, deobfuscated parameters are cached with their obfuscated variant, in order to
-     * improve performance with multiple calls of this method having the same obfuscated throttling
-     * parameter. They are only valid for the player which produced them, so they are dropped when
-     * a newer player replaces it.
-     * </p>
-     *
-     * <p>
-     * The cache's size can be get using {@link #getThrottlingParametersCacheSize()} and the cache
-     * can be cleared using {@link #clearThrottlingParametersCache()} or {@link #clearAllCaches()}.
+     * response, the solver keeps the answers for the player which produced them, and drops them
+     * when a newer player replaces it.
      * </p>
      *
      * @param videoId      the video ID used to get the JavaScript base player file (an empty one
@@ -230,33 +176,32 @@ public final class YoutubeJavaScriptPlayerManager {
      * @param streamingUrl a streaming URL
      * @return the original streaming URL if it has no throttling parameter or a URL with a
      * deobfuscated throttling parameter
-     * @throws ParsingException if the extraction of the base JavaScript player file or the
-     * throttling parameter deobfuscation function failed
+     * @throws ParsingException if the URL has a throttling parameter and there is no
+     * {@link YoutubeJavaScriptRuntime}, or the parameter could not be deobfuscated
      */
     @Nonnull
     public static String getUrlWithThrottlingParameterDeobfuscated(
             @Nonnull final String videoId,
             @Nonnull final String streamingUrl) throws ParsingException {
-        if (SOLVER.isAvailable()) {
-            final String obfuscated = YoutubeThrottlingParameterUtils
-                    .getThrottlingParameterFromStreamingUrl(streamingUrl);
-            if (obfuscated == null) {
-                return streamingUrl;
-            }
-            try {
-                return streamingUrl.replace(obfuscated, SOLVER.solveN(videoId, obfuscated));
-            } catch (final IOException | ExtractionException e) {
-                throw asParsingException("Could not deobfuscate the throttling parameter", e);
-            }
+        final String obfuscated = YoutubeThrottlingParameterUtils
+                .getThrottlingParameterFromStreamingUrl(streamingUrl);
+        // Without the parameter the URL needs no JavaScript player
+        if (obfuscated == null) {
+            return streamingUrl;
         }
-        return CACHE.getUrlWithThrottlingParameterDeobfuscated(videoId, streamingUrl);
+        requireRuntime();
+        try {
+            return streamingUrl.replace(obfuscated, SOLVER.solveN(videoId, obfuscated));
+        } catch (final IOException | ExtractionException e) {
+            throw asParsingException("Could not deobfuscate the throttling parameter", e);
+        }
     }
 
     /**
      * Sets the runtime which the challenges of the player are solved with. Without it they can
      * not be solved for the current players, see {@link YoutubeJavaScriptRuntime}.
      *
-     * @param runtime the runtime, or {@code null} to go back to the regular expressions
+     * @param runtime the runtime, or {@code null} to remove it
      */
     public static void setJavaScriptRuntime(@Nullable final YoutubeJavaScriptRuntime runtime) {
         SOLVER.setRuntime(runtime);
@@ -346,20 +291,18 @@ public final class YoutubeJavaScriptPlayerManager {
         }
     }
 
+    private static void requireRuntime() throws ParsingException {
+        if (!SOLVER.isAvailable()) {
+            throw new ParsingException("The challenges of the JavaScript player can not be "
+                    + "solved without a JavaScript runtime, see setJavaScriptRuntime");
+        }
+    }
+
     @Nonnull
     private static ParsingException asParsingException(@Nonnull final String message,
                                                        @Nonnull final Exception cause) {
         return cause instanceof ParsingException ? (ParsingException) cause
                 : new ParsingException(message, cause);
-    }
-
-    /**
-     * Get the current cache size of throttling parameters.
-     *
-     * @return the current cache size of throttling parameters
-     */
-    public static int getThrottlingParametersCacheSize() {
-        return CACHE.getThrottlingParametersCacheSize();
     }
 
     /**
@@ -380,22 +323,5 @@ public final class YoutubeJavaScriptPlayerManager {
     public static void clearAllCaches() {
         CACHE.clearAll();
         SOLVER.clear();
-    }
-
-    /**
-     * Clear all cached throttling parameters.
-     *
-     * <p>
-     * The throttling parameter deobfuscation function will be ran again on these parameters if
-     * streaming URLs containing them are passed in the future.
-     * </p>
-     *
-     * <p>
-     * This method doesn't clear the cached throttling parameter deobfuscation function, this can
-     * be done using {@link #clearAllCaches()}.
-     * </p>
-     */
-    public static void clearThrottlingParametersCache() {
-        CACHE.clearThrottlingParametersCache();
     }
 }

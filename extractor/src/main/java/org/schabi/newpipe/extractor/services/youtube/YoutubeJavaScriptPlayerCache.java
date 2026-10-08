@@ -1,21 +1,19 @@
 package org.schabi.newpipe.extractor.services.youtube;
 
-import static org.schabi.newpipe.extractor.utils.Utils.isNullOrEmpty;
-
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 
 import javax.annotation.Nonnull;
 import java.time.Duration;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 
 /**
  * The state behind {@link YoutubeJavaScriptPlayerManager}: YouTube's base JavaScript player and
- * the data which is extracted from it.
+ * the signature timestamp which is extracted from it.
  *
  * <p>
- * Compared to keeping all of this forever, which is what a plain static cache does:
+ * The challenges of the player are not solved here, see {@link YoutubeChallengeSolver}. Compared
+ * to keeping all of this forever, which is what a plain static cache does:
  * </p>
  * <ul>
  *     <li>the player is fetched again once it is older than a time to live, as YouTube publishes
@@ -23,12 +21,10 @@ import java.util.function.LongSupplier;
  *     If the new one cannot be fetched the old one keeps being used and a new attempt is made
  *     later. If the new one is the same as the old one, nothing which was extracted from it is
  *     lost;</li>
- *     <li>all the data extracted from a player belongs to it and is dropped with it, including the
- *     results of the throttling function, which are only valid for the player which produced
- *     them;</li>
+ *     <li>what is extracted from a player belongs to it and is dropped with it;</li>
  *     <li>a failed extraction is remembered for a limited time only. This avoids running the
- *     failing extraction again for each of the many streaming URLs of a video, but does not
- *     disable the feature until the application is restarted after a transient failure;</li>
+ *     failing extraction again for each request, but does not disable the feature until the
+ *     application is restarted after a transient failure;</li>
  *     <li>the state can be used from several threads.</li>
  * </ul>
  */
@@ -44,38 +40,12 @@ final class YoutubeJavaScriptPlayerCache {
     }
 
     /**
-     * The throttling parameter deobfuscation function and the name to call it with.
-     *
-     * @param name the name of the function
-     * @param code the JavaScript code which defines it
+     * Extracts data from the base JavaScript player.
      */
-    record ThrottlingFunction(@Nonnull String name, @Nonnull String code) {
-    }
-
-    /**
-     * Extracts data from the base JavaScript player and runs the extracted functions.
-     */
+    @FunctionalInterface
     interface Processor {
         @Nonnull
         String extractSignatureTimestamp(@Nonnull String playerCode) throws ParsingException;
-
-        @Nonnull
-        String extractSignatureFunction(@Nonnull String playerCode) throws ParsingException;
-
-        @Nonnull
-        ThrottlingFunction extractThrottlingFunction(@Nonnull String playerCode)
-                throws ParsingException;
-
-        /**
-         * @return the deobfuscated signature, or {@code null}
-         */
-        String runSignatureFunction(@Nonnull String function, @Nonnull String obfuscatedSignature);
-
-        /**
-         * @return the deobfuscated throttling parameter, or {@code null}
-         */
-        String runThrottlingFunction(@Nonnull ThrottlingFunction function,
-                                     @Nonnull String obfuscatedParameter);
     }
 
     @FunctionalInterface
@@ -140,12 +110,6 @@ final class YoutubeJavaScriptPlayerCache {
 
         private final Extracted<Integer> signatureTimestamp =
                 new Extracted<>("Could not get signature timestamp");
-        private final Extracted<String> signatureFunction = new Extracted<>(
-                "Could not get signature parameter deobfuscation JavaScript function");
-        private final Extracted<ThrottlingFunction> throttlingFunction = new Extracted<>(
-                "Could not get throttling parameter deobfuscation JavaScript function");
-        private final ConcurrentHashMap<String, String> throttlingParameters =
-                new ConcurrentHashMap<>();
 
         private Player(@Nonnull final String code, final long refreshAtNanos) {
             this.code = code;
@@ -166,7 +130,7 @@ final class YoutubeJavaScriptPlayerCache {
 
     /**
      * @param fetcher            gets the base JavaScript player
-     * @param processor          extracts the data from the player and runs the functions
+     * @param processor          extracts the data from the player
      * @param timeToLive         how long a player is used before a newer one is looked for
      * @param refreshRetryDelay  how long to wait before looking again for a newer player after a
      *                           failure to fetch it, during which the old one is used
@@ -198,85 +162,6 @@ final class YoutubeJavaScriptPlayerCache {
                 throw new ParsingException("Could not convert signature timestamp to a number", e);
             }
         }, failureTimeToLiveNanos, nanoClock);
-    }
-
-    @Nonnull
-    String deobfuscateSignature(@Nonnull final String videoId,
-                                @Nonnull final String obfuscatedSignature)
-            throws ParsingException {
-        final Player current = getPlayer(videoId);
-        final String function = current.signatureFunction.get(
-                () -> processor.extractSignatureFunction(current.code), failureTimeToLiveNanos,
-                nanoClock);
-
-        try {
-            // Return an empty parameter in the case the function returns null
-            return Objects.requireNonNullElse(
-                    processor.runSignatureFunction(function, obfuscatedSignature), "");
-        } catch (final Exception e) {
-            // This shouldn't happen as the function validity is checked when it is extracted
-            throw new ParsingException(
-                    "Could not run signature parameter deobfuscation JavaScript function", e);
-        }
-    }
-
-    @Nonnull
-    String getUrlWithThrottlingParameterDeobfuscated(@Nonnull final String videoId,
-                                                     @Nonnull final String streamingUrl)
-            throws ParsingException {
-        final String obfuscatedParameter =
-                YoutubeThrottlingParameterUtils.getThrottlingParameterFromStreamingUrl(
-                        streamingUrl);
-        // If the throttling parameter is not present, return the original streaming URL, which
-        // needs no JavaScript player
-        if (obfuscatedParameter == null) {
-            return streamingUrl;
-        }
-
-        final Player current = getPlayer(videoId);
-
-        // The same parameter is common to many streaming URLs of the same player response
-        final String cached = current.throttlingParameters.get(obfuscatedParameter);
-        if (cached != null) {
-            return streamingUrl.replace(obfuscatedParameter, cached);
-        }
-
-        final ThrottlingFunction function = current.throttlingFunction.get(
-                () -> processor.extractThrottlingFunction(current.code), failureTimeToLiveNanos,
-                nanoClock);
-
-        try {
-            final String deobfuscated = processor.runThrottlingFunction(function,
-                    obfuscatedParameter);
-            if (isNullOrEmpty(deobfuscated)) {
-                throw new IllegalStateException("Extracted n-parameter is empty");
-            }
-
-            current.throttlingParameters.put(obfuscatedParameter, deobfuscated);
-            return streamingUrl.replace(obfuscatedParameter, deobfuscated);
-        } catch (final Exception e) {
-            // This shouldn't happen as the function validity is checked when it is extracted
-            throw new ParsingException(
-                    "Could not run throttling parameter deobfuscation JavaScript function", e);
-        }
-    }
-
-    int getThrottlingParametersCacheSize() {
-        final Player current;
-        synchronized (lock) {
-            current = player;
-        }
-        return current == null ? 0 : current.throttlingParameters.size();
-    }
-
-    void clearThrottlingParametersCache() {
-        final Player current;
-        synchronized (lock) {
-            current = player;
-        }
-        if (current != null) {
-            current.throttlingParameters.clear();
-        }
     }
 
     /**

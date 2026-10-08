@@ -214,6 +214,26 @@ class YoutubeJavaScriptPlayerManagerSolverTest {
     }
 
     @Test
+    void withoutARuntimeOnlyTheChallengesFail() throws Exception {
+        YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(null);
+        final String url = "https://rr1.googlevideo.com/videoplayback?id=1&c=IOS";
+
+        // What needs no challenge still works, and the player is not even requested
+        assertEquals(url, YoutubeJavaScriptPlayerManager
+                .getUrlWithThrottlingParameterDeobfuscated("video", url));
+        assertTrue(requestedUrls.isEmpty());
+
+        final ParsingException throttling = assertThrows(ParsingException.class,
+                () -> YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(
+                        "video", url + "&n=abc"));
+        final ParsingException signature = assertThrows(ParsingException.class,
+                () -> YoutubeJavaScriptPlayerManager.deobfuscateSignature("video", "abcd"));
+        assertTrue(throttling.getMessage().contains("JavaScript runtime"));
+        assertTrue(signature.getMessage().contains("JavaScript runtime"));
+        assertTrue(requestedUrls.isEmpty());
+    }
+
+    @Test
     void runtimeMakesTheSolverAvailable() {
         assertTrue(YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable());
     }
