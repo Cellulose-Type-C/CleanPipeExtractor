@@ -2,11 +2,11 @@ package org.schabi.newpipe.extractor.localization;
 
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.timeago.PatternsHolder;
-import org.schabi.newpipe.extractor.utils.Parser;
 
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
@@ -14,6 +14,16 @@ import java.util.regex.Pattern;
  * {@code 23 seconds} and/or upload dates in the format {@code 2 days ago} or similar.
  */
 public class TimeAgoParser {
+    private static final Pattern NON_DIGITS_PATTERN = Pattern.compile("\\D+");
+
+    /**
+     * The patterns which find a phrase in a textual date, by the word separator of the language
+     * and the phrase. A parser is made for each batch of items, and each item is compared with
+     * every phrase of the language, so compiling the patterns each time costs far more than
+     * matching. There are only as many as the phrases of the languages.
+     */
+    private static final Map<String, Pattern> PHRASE_PATTERNS = new ConcurrentHashMap<>();
+
     private final PatternsHolder patternsHolder;
     private final LocalDateTime now;
 
@@ -43,24 +53,26 @@ public class TimeAgoParser {
      * @throws ParsingException if the time unit could not be recognized
      */
     public DateWrapper parse(final String textualDate) throws ParsingException {
+        final String lowerCaseDate = textualDate.toLowerCase();
         for (final var caseUnitEntry : patternsHolder.specialCases().entrySet()) {
             final ChronoUnit chronoUnit = caseUnitEntry.getKey();
             for (final var caseMapToAmountEntry : caseUnitEntry.getValue().entrySet()) {
                 final String caseText = caseMapToAmountEntry.getKey();
                 final int caseAmount = caseMapToAmountEntry.getValue();
 
-                if (textualDateMatches(textualDate, caseText)) {
+                if (textualDateMatches(textualDate, lowerCaseDate, caseText)) {
                     return getResultFor(caseAmount, chronoUnit);
                 }
             }
         }
 
-        return getResultFor(parseTimeAgoAmount(textualDate), parseChronoUnit(textualDate));
+        return getResultFor(parseTimeAgoAmount(textualDate),
+                parseChronoUnit(textualDate, lowerCaseDate));
     }
 
     private int parseTimeAgoAmount(final String textualDate) {
         try {
-            return Integer.parseInt(textualDate.replaceAll("\\D+", ""));
+            return Integer.parseInt(NON_DIGITS_PATTERN.matcher(textualDate).replaceAll(""));
         } catch (final NumberFormatException ignored) {
             // If there is no valid number in the textual date,
             // assume it is 1 (as in 'a second ago').
@@ -68,39 +80,47 @@ public class TimeAgoParser {
         }
     }
 
-    private ChronoUnit parseChronoUnit(final String textualDate) throws ParsingException {
+    private ChronoUnit parseChronoUnit(final String textualDate, final String lowerCaseDate)
+            throws ParsingException {
         return patternsHolder.asMap().entrySet().stream()
-                .filter(e -> e.getValue().stream()
-                        .anyMatch(agoPhrase -> textualDateMatches(textualDate, agoPhrase)))
+                .filter(e -> e.getValue().stream().anyMatch(agoPhrase ->
+                        textualDateMatches(textualDate, lowerCaseDate, agoPhrase)))
                 .map(Map.Entry::getKey)
                 .findFirst()
                 .orElseThrow(() ->
                         new ParsingException("Unable to parse the date: " + textualDate));
     }
 
-    private boolean textualDateMatches(final String textualDate, final String agoPhrase) {
+    private boolean textualDateMatches(final String textualDate,
+                                       final String lowerCaseDate,
+                                       final String agoPhrase) {
         if (textualDate.equals(agoPhrase)) {
             return true;
         }
 
         if (patternsHolder.wordSeparator().isEmpty()) {
-            return textualDate.toLowerCase().contains(agoPhrase.toLowerCase());
+            return lowerCaseDate.contains(agoPhrase.toLowerCase());
         }
 
-        final String escapedPhrase = Pattern.quote(agoPhrase.toLowerCase());
-        final String escapedSeparator = patternsHolder.wordSeparator().equals(" ")
-                // From JDK8 → \h - Treat horizontal spaces as a normal one
-                // (non-breaking space, thin space, etc.)
-                // Also split the string on numbers to be able to parse strings like "2wk"
-                ? "[ \\t\\xA0\\u1680\\u180e\\u2000-\\u200a\\u202f\\u205f\\u3000\\d]"
-                : Pattern.quote(patternsHolder.wordSeparator());
+        return phrasePattern(agoPhrase, patternsHolder.wordSeparator())
+                .matcher(lowerCaseDate).find();
+    }
 
-        // (^|separator)pattern($|separator)
-        // Check if the pattern is surrounded by separators or start/end of the string.
-        final String pattern =
-                "(^|" + escapedSeparator + ")" + escapedPhrase + "($|" + escapedSeparator + ")";
+    private static Pattern phrasePattern(final String agoPhrase, final String wordSeparator) {
+        return PHRASE_PATTERNS.computeIfAbsent(wordSeparator + '\0' + agoPhrase, key -> {
+            final String escapedPhrase = Pattern.quote(agoPhrase.toLowerCase());
+            final String escapedSeparator = wordSeparator.equals(" ")
+                    // From JDK8 → \h - Treat horizontal spaces as a normal one
+                    // (non-breaking space, thin space, etc.)
+                    // Also split the string on numbers to be able to parse strings like "2wk"
+                    ? "[ \\t\\xA0\\u1680\\u180e\\u2000-\\u200a\\u202f\\u205f\\u3000\\d]"
+                    : Pattern.quote(wordSeparator);
 
-        return Parser.isMatch(pattern, textualDate.toLowerCase());
+            // (^|separator)pattern($|separator)
+            // Check if the pattern is surrounded by separators or start/end of the string.
+            return Pattern.compile("(^|" + escapedSeparator + ")" + escapedPhrase
+                    + "($|" + escapedSeparator + ")");
+        });
     }
 
     private DateWrapper getResultFor(final int timeAgoAmount, final ChronoUnit chronoUnit) {

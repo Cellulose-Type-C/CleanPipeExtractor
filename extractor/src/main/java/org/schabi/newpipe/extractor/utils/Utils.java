@@ -20,6 +20,7 @@ import javax.annotation.Nullable;
 public final class Utils {
     public static final String HTTP = "http://";
     public static final String HTTPS = "https://";
+    private static final Pattern NON_DIGITS_PATTERN = Pattern.compile("\\D+");
     private static final Pattern M_PATTERN = Pattern.compile("(https?)?://m\\.");
     private static final Pattern WWW_PATTERN = Pattern.compile("(https?)?://www\\.");
 
@@ -63,7 +64,7 @@ public final class Utils {
      */
     @Nonnull
     public static String removeNonDigitCharacters(@Nonnull final String toRemove) {
-        return toRemove.replaceAll("\\D+", "");
+        return NON_DIGITS_PATTERN.matcher(toRemove).replaceAll("");
     }
 
     /**
@@ -110,7 +111,7 @@ public final class Utils {
      * @param url     the url to be tested
      */
     public static void checkUrl(final String pattern, final String url) throws ParsingException {
-        checkUrl(Pattern.compile(pattern), url);
+        checkUrl(Parser.compile(pattern), url);
     }
 
     /**
@@ -375,7 +376,7 @@ public final class Utils {
         return getStringResultFromRegexArray(input,
                 Arrays.stream(regexes)
                         .filter(Objects::nonNull)
-                        .map(Pattern::compile)
+                        .map(Parser::compile)
                         .toArray(Pattern[]::new),
                 group);
     }

@@ -54,7 +54,8 @@ tasks.test {
     }
     // The live benchmark and its settings, see YoutubeStreamBenchmarkTest
     listOf(
-        "benchmark", "benchmark.videos", "benchmark.rounds", "benchmark.warmup"
+        "benchmark", "benchmark.videos", "benchmark.rounds", "benchmark.warmup",
+        "benchmark.parsing", "benchmark.iterations"
     ).forEach { name ->
         System.getProperty(name)?.let { systemProperty(name, it) }
     }

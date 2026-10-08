@@ -203,7 +203,8 @@ public class YoutubeStreamInfoItemLockupExtractor implements StreamInfoItemExtra
 
         ParsingException parsingException = null;
         for (final String potentialDuration : potentialDurations) {
-            if (potentialDuration == null || !potentialDuration.matches(".*\\d.*")) {
+            if (potentialDuration == null
+                    || !YoutubeParsingHelper.containsDigit(potentialDuration)) {
                 continue;
             }
             try {

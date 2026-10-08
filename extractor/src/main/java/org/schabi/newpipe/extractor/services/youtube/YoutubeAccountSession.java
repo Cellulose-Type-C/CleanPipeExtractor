@@ -248,7 +248,7 @@ record YoutubeAccountSession(@Nonnull String visitorData,
     }
 
     /** @return the position of the brace which closes the object, or -1 if it is not closed */
-    private static int findEndOfObject(@Nonnull final String text, final int start) {
+    static int findEndOfObject(@Nonnull final String text, final int start) {
         int depth = 0;
         boolean inString = false;
         boolean escaped = false;

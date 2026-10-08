@@ -168,9 +168,7 @@ public final class YoutubeParsingHelper {
             {"INNERTUBE_CONTEXT_CLIENT_VERSION\":\"([0-9\\.]+?)\"",
                     "innertube_context_client_version\":\"([0-9\\.]+?)\"",
                     "client.version=([0-9\\.]+)"};
-    private static final String[] INITIAL_DATA_REGEXES =
-            {"window\\[\"ytInitialData\"\\]\\s*=\\s*(\\{.*?\\});",
-                    "var\\s*ytInitialData\\s*=\\s*(\\{.*?\\});"};
+    private static final String INITIAL_DATA_NAME = "ytInitialData";
 
     private static final String CONTENT_PLAYBACK_NONCE_ALPHABET =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -180,6 +178,7 @@ public final class YoutubeParsingHelper {
     private static final String FEED_BASE_CHANNEL_ID =
             "https://www.youtube.com/feeds/videos.xml?channel_id=";
     private static final String FEED_BASE_USER = "https://www.youtube.com/feeds/videos.xml?user=";
+    private static final Pattern CONTAINS_DIGIT_PATTERN = Pattern.compile(".*\\d.*");
     private static final Pattern C_WEB_PATTERN = Pattern.compile("&c=WEB");
     private static final Pattern C_WEB_EMBEDDED_PLAYER_PATTERN =
             Pattern.compile("&c=WEB_EMBEDDED_PLAYER");
@@ -225,6 +224,14 @@ public final class YoutubeParsingHelper {
     }
 
     /**
+     * @param text a text
+     * @return whether the text has a digit and no line break, as a duration has
+     */
+    public static boolean containsDigit(@Nonnull final String text) {
+        return CONTAINS_DIGIT_PATTERN.matcher(text).matches();
+    }
+
+    /**
      * Parses the duration string of the video expecting ":" or "." as separators
      *
      * @return the duration in seconds
@@ -232,7 +239,7 @@ public final class YoutubeParsingHelper {
      */
     public static int parseDurationString(@Nonnull final String input)
             throws ParsingException, NumberFormatException {
-        if (!input.matches(".*\\d.*") && !input.equalsIgnoreCase("SHORTS")) {
+        if (!containsDigit(input) && !input.equalsIgnoreCase("SHORTS")) {
             throw new ParsingException("Error duration string contains no digits: " + input);
         }
 
@@ -415,13 +422,59 @@ public final class YoutubeParsingHelper {
         }
     }
 
-    private static JsonObject getInitialData(final String html) throws ParsingException {
-        try {
-            return JsonParser.object().from(getStringResultFromRegexArray(html,
-                    INITIAL_DATA_REGEXES, 1));
-        } catch (final JsonParserException | Parser.RegexException e) {
-            throw new ParsingException("Could not get ytInitialData", e);
+    /**
+     * Reads the initial data of a page, which it assigns to a variable with the object as a
+     * literal ({@code var ytInitialData = {...};} or {@code window["ytInitialData"] = {...};}).
+     *
+     * <p>
+     * The object is found by looking for the name and matching its braces, which takes a fraction
+     * of the time of a regular expression over a page of a megabyte, and does not stop early at a
+     * {@code };} inside a string.
+     * </p>
+     *
+     * @param html the page
+     * @return the initial data
+     * @throws ParsingException if the page has none
+     */
+    @Nonnull
+    static JsonObject getInitialData(@Nonnull final String html) throws ParsingException {
+        int from = 0;
+        while (true) {
+            final int found = html.indexOf(INITIAL_DATA_NAME, from);
+            if (found < 0) {
+                throw new ParsingException("Could not get ytInitialData");
+            }
+            from = found + INITIAL_DATA_NAME.length();
+
+            // The name is followed by the closing of the key when it is the property of window
+            int position = html.startsWith("\"]", from) ? from + 2 : from;
+            position = skipWhitespace(html, position);
+            if (position >= html.length() || html.charAt(position) != '=') {
+                continue;
+            }
+            position = skipWhitespace(html, position + 1);
+            if (position >= html.length() || html.charAt(position) != '{') {
+                continue;
+            }
+
+            final int end = YoutubeAccountSession.findEndOfObject(html, position);
+            if (end < 0) {
+                continue;
+            }
+            try {
+                return JsonParser.object().from(html.substring(position, end + 1));
+            } catch (final JsonParserException ignored) {
+                // Something else which looks like it, the next one may be it
+            }
         }
+    }
+
+    private static int skipWhitespace(@Nonnull final String text, final int from) {
+        int position = from;
+        while (position < text.length() && Character.isWhitespace(text.charAt(position))) {
+            position++;
+        }
+        return position;
     }
 
     public static boolean isHardcodedClientVersionValid()
@@ -855,8 +908,8 @@ public final class YoutubeParsingHelper {
         String text = textBuilder.toString();
 
         if (html) {
-            text = text.replaceAll("\\n", "<br>");
-            text = text.replaceAll(" {2}", " &nbsp;");
+            text = text.replace("\n", "<br>");
+            text = text.replace("  ", " &nbsp;");
         }
 
         return text;

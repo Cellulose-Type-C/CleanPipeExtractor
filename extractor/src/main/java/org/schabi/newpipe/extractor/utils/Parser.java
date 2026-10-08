@@ -23,6 +23,8 @@ package org.schabi.newpipe.extractor.utils;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -35,7 +37,32 @@ import javax.annotation.Nonnull;
  */
 public final class Parser {
 
+    /**
+     * How many patterns given as text are kept compiled. Compiling costs far more than matching
+     * a short input, and the same few patterns are used for each item of a list.
+     */
+    private static final int PATTERN_CACHE_SIZE = 256;
+
+    private static final Map<String, Pattern> PATTERN_CACHE = Collections.synchronizedMap(
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(final Map.Entry<String, Pattern> eldest) {
+                    return size() > PATTERN_CACHE_SIZE;
+                }
+            });
+
     private Parser() {
+    }
+
+    /**
+     * Compiles a pattern, or gives the one which was compiled for the same text before.
+     *
+     * @param pattern the regular expression
+     * @return the compiled pattern
+     */
+    @Nonnull
+    static Pattern compile(@Nonnull final String pattern) {
+        return PATTERN_CACHE.computeIfAbsent(pattern, Pattern::compile);
     }
 
     public static class RegexException extends ParsingException {
@@ -102,7 +129,7 @@ public final class Parser {
     @Nonnull
     public static String matchGroup(final String pattern, final String input, final int group)
             throws RegexException {
-        return matchGroup(Pattern.compile(pattern), input, group);
+        return matchGroup(compile(pattern), input, group);
     }
 
     /**
@@ -170,7 +197,7 @@ public final class Parser {
     }
 
     public static boolean isMatch(final String pattern, final String input) {
-        return isMatch(Pattern.compile(pattern), input);
+        return isMatch(compile(pattern), input);
     }
 
     public static boolean isMatch(@Nonnull final Pattern pattern, final String input) {
