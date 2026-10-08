@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.schabi.newpipe.downloader.DownloaderFactory;
 import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.downloader.Downloader;
 import org.schabi.newpipe.extractor.downloader.Request;
 import org.schabi.newpipe.extractor.downloader.Response;
@@ -79,9 +80,17 @@ class YoutubeStreamBenchmarkTest {
         final List<String> videos = List.of(
                 System.getProperty("benchmark.videos", DEFAULT_VIDEOS).split(","));
         final int rounds = Integer.getInteger("benchmark.rounds", 3);
+        // Whether the warm-up which the application does at launch runs before the first round
+        final boolean warmUp = Boolean.getBoolean("benchmark.warmup");
 
         for (int round = 1; round <= rounds; round++) {
             YoutubeTestsUtils.ensureStateless();
+            if (warmUp) {
+                final long start = System.nanoTime();
+                ServiceList.YouTube.warmUp();
+                System.out.printf(Locale.ROOT, "BENCHMARK warm-up %d ms%n",
+                        (System.nanoTime() - start) / 1_000_000);
+            }
             extractAll("round " + round + " cold", videos);
             extractAll("round " + round + " warm", videos);
         }

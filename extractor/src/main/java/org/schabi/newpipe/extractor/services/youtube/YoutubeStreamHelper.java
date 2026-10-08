@@ -4,6 +4,7 @@ import com.grack.nanojson.JsonArray;
 import com.grack.nanojson.JsonBuilder;
 import com.grack.nanojson.JsonObject;
 import com.grack.nanojson.JsonWriter;
+import org.schabi.newpipe.extractor.downloader.Request;
 import org.schabi.newpipe.extractor.exceptions.AccountTerminatedException;
 import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
@@ -121,12 +122,50 @@ public final class YoutubeStreamHelper {
             return null;
         });
 
+        // The connections are opened in parallel too, one to each host which the requests use. The
+        // player of the VISIONOS client, which is the first one tried, is on the mobile host
+        final Future<?> webConnectionFuture = YoutubeBackgroundExecutor.submit(() -> {
+            openConnection(YOUTUBEI_V1_URL);
+            return null;
+        });
+        final Future<?> mobileConnectionFuture = YoutubeBackgroundExecutor.submit(() -> {
+            openConnection(YOUTUBEI_V1_GAPIS_URL);
+            return null;
+        });
+
         try {
             getVisitorData(YoutubePlayerClient.VISIONOS.createRequestInfo(), localization,
                     contentCountry, getPlayerHeaders(YoutubePlayerClient.VISIONOS, localization));
             YoutubeBackgroundExecutor.await(webFuture);
+            YoutubeBackgroundExecutor.await(webConnectionFuture);
+            YoutubeBackgroundExecutor.await(mobileConnectionFuture);
         } finally {
-            YoutubeBackgroundExecutor.cancelAll(webFuture);
+            YoutubeBackgroundExecutor.cancelAll(webFuture, webConnectionFuture,
+                    mobileConnectionFuture);
+        }
+    }
+
+    /**
+     * Opens a connection to a host with a HEAD request, which asks for no body. The downloader
+     * keeps the connection for the requests which follow, as it reads each response to the end,
+     * whatever the response is.
+     *
+     * <p>
+     * A failure is not reported: it is only a connection which was not opened early, and the
+     * requests which need it report their own failures.
+     * </p>
+     *
+     * @param url the base URL of the requests to the host
+     */
+    private static void openConnection(@Nonnull final String url) {
+        try {
+            getDownloader().execute(Request.newBuilder()
+                    .httpMethod("HEAD")
+                    .url(url)
+                    .headers(Map.of("Cookie", List.of(generateConsentCookie())))
+                    .build());
+        } catch (final IOException | ExtractionException e) {
+            // Best effort, see above
         }
     }
 

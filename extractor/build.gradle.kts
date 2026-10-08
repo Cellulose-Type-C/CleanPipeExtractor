@@ -53,7 +53,9 @@ tasks.test {
         systemProperty("downloader", System.getProperty("downloader"))
     }
     // The live benchmark and its settings, see YoutubeStreamBenchmarkTest
-    listOf("benchmark", "benchmark.videos", "benchmark.rounds").forEach { name ->
+    listOf(
+        "benchmark", "benchmark.videos", "benchmark.rounds", "benchmark.warmup"
+    ).forEach { name ->
         System.getProperty(name)?.let { systemProperty(name, it) }
     }
     useJUnitPlatform {
