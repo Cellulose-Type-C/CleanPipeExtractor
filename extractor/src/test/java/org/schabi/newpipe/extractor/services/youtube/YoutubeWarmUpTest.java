@@ -97,6 +97,19 @@ class YoutubeWarmUpTest {
     }
 
     @Test
+    void visitorDataIsRequestedAgainAfterTheNetworkChanged() throws Exception {
+        warmUp();
+        final int visitorRequestsOnTheFirstNetwork = youtube.visitorRequests.get();
+        assertTrue(visitorRequestsOnTheFirstNetwork > 0);
+
+        new YoutubeService(0).onNetworkChanged();
+        warmUp();
+
+        // Twice as many, as each client asked once on each of the two networks
+        assertEquals(2 * visitorRequestsOnTheFirstNetwork, youtube.visitorRequests.get());
+    }
+
+    @Test
     void aConnectionWhichIsRefusedDoesNotFailTheWarmUp() throws Exception {
         youtube.refuseConnections = true;
 

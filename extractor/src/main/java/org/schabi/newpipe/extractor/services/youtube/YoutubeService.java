@@ -333,6 +333,29 @@ public class YoutubeService extends StreamingService {
     }
 
     /**
+     * Tells the service that the application is on another network now, such as after a VPN was
+     * switched on or off or changed its server, or after moving from Wi-Fi to mobile data.
+     *
+     * <p>
+     * What was learned over the old network may not be right for the new one: the
+     * {@code visitorData} which YouTube gave was for the old address and may be rejected, and a
+     * client which was refused because of that address may be accepted now, so the clients that
+     * were put last after failing are tried in their order again. It does not use the network, so
+     * the connections which the application keeps have to be closed by the application, and
+     * {@link #warmUp()} can be called again after this.
+     * </p>
+     *
+     * <p>
+     * The links of the streams that were extracted before also work from the old address only, so
+     * the application should not keep using them.
+     * </p>
+     */
+    public void onNetworkChanged() {
+        YoutubeStreamHelper.clearVisitorDataCache();
+        YoutubeStreamHelper.clearClientHealth();
+    }
+
+    /**
      * Makes the extractor use values which were published after it was released, such as the
      * version which a player client claims to be, or which clients are used. See
      * {@link YoutubeRemoteConfig} for what the document says.
