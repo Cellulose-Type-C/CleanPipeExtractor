@@ -213,7 +213,7 @@ public class YoutubeSearchExtractorTest {
         }
     }
 
-    @Disabled("Known problem, see https://github.com/TeamNewPipe/NewPipeExtractor/issues/1274")
+    @Disabled("Known problem, see https://github.com/TeamNewPipe/CleanPipeExtractor/issues/1274")
     public static class MetaInfoTest extends DefaultSearchExtractorTest implements InitYoutubeTest {
         private static final String QUERY = "Covid";
 

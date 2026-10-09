@@ -59,7 +59,7 @@ public class SoundcloudChartsExtractor extends KioskExtractor<StreamInfoItem> {
                 apiUrlWithRegion == null ? apiUrl : apiUrlWithRegion, true);
         } catch (final IOException | HttpResponseException e) {
             // Request to other region may be geo-restricted.
-            // See https://github.com/TeamNewPipe/NewPipeExtractor/issues/537.
+            // See https://github.com/TeamNewPipe/CleanPipeExtractor/issues/537.
             // We retry without the specified region.
             initialFetchNextPageUrl = SoundcloudParsingHelper.getStreamsFromApi(
                 initialFetchCollector, apiUrl, true);

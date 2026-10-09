@@ -49,7 +49,7 @@ public final class YoutubeBackgroundExecutor {
                 new LinkedBlockingQueue<>(),
                 runnable -> {
                     final Thread thread = new Thread(runnable,
-                            "NewPipeExtractor-YouTube-" + THREAD_COUNTER.incrementAndGet());
+                            "CleanPipeExtractor-YouTube-" + THREAD_COUNTER.incrementAndGet());
                     thread.setDaemon(true);
                     return thread;
                 });

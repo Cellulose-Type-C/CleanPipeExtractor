@@ -31,7 +31,7 @@ class YoutubeBackgroundExecutorTest {
                 YoutubeBackgroundExecutor.submit(Thread::currentThread));
 
         assertTrue(thread.isDaemon());
-        assertTrue(thread.getName().startsWith("NewPipeExtractor-YouTube-"));
+        assertTrue(thread.getName().startsWith("CleanPipeExtractor-YouTube-"));
     }
 
     @Test

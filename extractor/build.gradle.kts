@@ -138,9 +138,9 @@ publishing {
         val mavenGroupId = "net.newpipe"
         val mavenArtifactId = "extractor"
         fun MavenPublication.setupPOM() = pom {
-            name = "NewPipe Extractor"
+            name = "CleanPipe Extractor"
             description = "A library for extracting data from streaming websites, used in NewPipe"
-            url = "https://github.com/TeamNewPipe/NewPipeExtractor"
+            url = "https://github.com/TeamNewPipe/CleanPipeExtractor"
 
             licenses {
                 license {
@@ -150,9 +150,9 @@ publishing {
             }
 
             scm {
-                url = "https://github.com/TeamNewPipe/NewPipeExtractor"
-                connection = "scm:git:git@github.com:TeamNewPipe/NewPipeExtractor.git"
-                developerConnection = "scm:git:git@github.com:TeamNewPipe/NewPipeExtractor.git"
+                url = "https://github.com/TeamNewPipe/CleanPipeExtractor"
+                connection = "scm:git:git@github.com:TeamNewPipe/CleanPipeExtractor.git"
+                developerConnection = "scm:git:git@github.com:TeamNewPipe/CleanPipeExtractor.git"
             }
 
             developers {

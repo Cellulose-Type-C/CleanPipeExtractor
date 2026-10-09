@@ -36,5 +36,5 @@ jobs:
       - name: Upload metadata
         uses: actions/upload-artifact@v7
         with:
-          name: NewPipeExtractor-Snapshot
+          name: CleanPipeExtractor-Snapshot
           path: extractor/build/publications/snapshot/**

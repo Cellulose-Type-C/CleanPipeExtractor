@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for helping to make the NewPipe Extractor better by reporting a bug. :hugs:
+        Thank you for helping to make the CleanPipe Extractor better by reporting a bug. :hugs:
 
         Please fill in as much information as possible about your bug so that we don't have to play "information ping-pong" and can help you immediately.
 
@@ -14,11 +14,11 @@ body:
     attributes:
       label: "Checklist"
       options:
-        - label: "I am able to reproduce the bug with the latest version given here: [CLICK THIS LINK](https://github.com/TeamNewPipe/NewPipeExtractor/releases/latest)."
+        - label: "I am able to reproduce the bug with the latest version given here: [CLICK THIS LINK](https://github.com/TeamNewPipe/CleanPipeExtractor/releases/latest)."
           required: true
-        - label: "I am aware that this issue is being opened for the NewPipe Extractor, NOT the [app](https://github.com/TeamNewPipe/NewPipe), and my bug report will be dismissed otherwise."
+        - label: "I am aware that this issue is being opened for the CleanPipe Extractor, NOT the [app](https://github.com/TeamNewPipe/NewPipe), and my bug report will be dismissed otherwise."
           required: true
-        - label: "I made sure that there are *no existing issues* - [open](https://github.com/TeamNewPipe/NewPipeExtractor/issues) or [closed](https://github.com/TeamNewPipe/NewPipeExtractor/issues?q=is%3Aissue+is%3Aclosed) - which I could contribute my information to."
+        - label: "I made sure that there are *no existing issues* - [open](https://github.com/TeamNewPipe/CleanPipeExtractor/issues) or [closed](https://github.com/TeamNewPipe/CleanPipeExtractor/issues?q=is%3Aissue+is%3Aclosed) - which I could contribute my information to."
           required: true
         - label: "I have taken the time to fill in all the required details. I understand that the bug report will be dismissed otherwise."
           required: true
@@ -31,7 +31,7 @@ body:
     id: extractor-version
     attributes:
      label: Affected version
-     description: "In which NewPipe Extractor version did you encounter the bug?"
+     description: "In which CleanPipe Extractor version did you encounter the bug?"
      placeholder: "x.xx.x"
     validations:
       required: true

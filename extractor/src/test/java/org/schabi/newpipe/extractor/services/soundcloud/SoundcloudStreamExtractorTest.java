@@ -108,8 +108,8 @@ public class SoundcloudStreamExtractorTest {
         @Override
         @Test
         @Disabled("Unreliable, sometimes it has related items, sometimes it does not. See " +
-                "https://github.com/TeamNewPipe/NewPipeExtractor/runs/2280013723#step:5:263 " +
-                "https://github.com/TeamNewPipe/NewPipeExtractor/pull/601")
+                "https://github.com/TeamNewPipe/CleanPipeExtractor/runs/2280013723#step:5:263 " +
+                "https://github.com/TeamNewPipe/CleanPipeExtractor/pull/601")
         public void testRelatedItems() throws Exception {
             super.testRelatedItems();
         }

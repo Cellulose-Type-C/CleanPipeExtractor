@@ -18,7 +18,7 @@ import java.io.IOException;
 public class SoundcloudCommentsExtractorTest {
 
     /**
-     * Regression test for <a href="https://github.com/TeamNewPipe/NewPipeExtractor/issues/1243">
+     * Regression test for <a href="https://github.com/TeamNewPipe/CleanPipeExtractor/issues/1243">
      * issue #1243</a>: when the SoundCloud API returns {@code "next_href": null} (no more pages),
      * a subsequent call to {@link CommentsExtractor#getPage(Page)} with a null URL must not throw
      * {@link IllegalArgumentException} ("Page doesn't contain an URL"). Instead the extractor

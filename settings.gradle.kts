@@ -19,4 +19,4 @@ dependencyResolutionManagement {
     }
 }
 include("extractor", "timeago-generator")
-rootProject.name = "NewPipeExtractor"
+rootProject.name = "CleanPipeExtractor"

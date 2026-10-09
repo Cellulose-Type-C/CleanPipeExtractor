@@ -43,7 +43,7 @@ tasks.register<Javadoc>("aggregatedJavadocs") {
     (options as StandardJavadocDocletOptions).apply {
         encoding = Charsets.UTF_8.toString()
         links = listOf("https://docs.oracle.com/javase/11/docs/api/")
-        title = "NewPipe Extractor ${rootProject.version}"
+        title = "CleanPipe Extractor ${rootProject.version}"
         tags = listOf(
             "apiNote:a:API Note:",
             "implSpec:a:Implementation Requirements:",

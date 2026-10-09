@@ -66,5 +66,5 @@ jobs:
         uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: NewPipeExtractor-test-reports
+          name: CleanPipeExtractor-test-reports
           path: extractor/build/reports/tests/test/**
