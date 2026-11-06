@@ -78,6 +78,12 @@ final class ClientsConstants {
     // The client which takes an account, and needs the JavaScript player. It is only used after
     // the others refused a video, see YoutubePlayerClient. The values are the ones of yt-dlp.
 
+    // Normal YouTube playback using Safari's browser identity.
+    static final String WEB_SAFARI_CLIENT_VERSION = "2.20260708.00.00";
+    static final String WEB_SAFARI_USER_AGENT =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+                    + "(KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)";
+
     // WEB_CREATOR (YouTube Studio) client fields
 
     static final String WEB_CREATOR_CLIENT_ID = "62";

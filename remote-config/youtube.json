@@ -31,11 +31,15 @@
         "osVersion": "11",
         "androidSdkVersion": 30
       },
+      "WEB": {
+        "clientVersion": "2.20260708.00.00"
+      },
       "WEB_CREATOR": {
         "clientVersion": "1.20260708.06.00"
       }
     },
     "accountChain": [
+      "WEB",
       "WEB_CREATOR"
     ]
   }

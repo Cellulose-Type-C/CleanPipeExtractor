@@ -18,6 +18,7 @@ import org.schabi.newpipe.extractor.exceptions.YoutubeMusicPremiumContentExcepti
 import org.schabi.newpipe.extractor.localization.ContentCountry;
 import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.utils.JsonUtils;
+import org.schabi.newpipe.extractor.utils.Parser;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -89,6 +90,18 @@ public final class YoutubeStreamHelper {
 
     private static final YoutubeVisitorDataCache VISITOR_DATA_CACHE =
             new YoutubeVisitorDataCache(VISITOR_DATA_TIME_TO_LIVE, System::nanoTime);
+
+    /** Streaming proof kept with its own player response, never in global per-video state. */
+    public static final String STREAMING_PO_TOKEN = "cleanpipeStreamingPoToken";
+    @Nullable
+    private static volatile PoTokenProvider poTokenProvider;
+
+    /**
+     * @param provider the provider for signed-in web playback, or null to remove it
+     */
+    public static void setPoTokenProvider(@Nullable final PoTokenProvider provider) {
+        poTokenProvider = provider;
+    }
 
     private YoutubeStreamHelper() {
     }
@@ -271,7 +284,27 @@ public final class YoutubeStreamHelper {
                                                  @Nonnull final Localization localization,
                                                  @Nonnull final String videoId)
             throws IOException, ExtractionException {
-        final PlayerResult result = getPlayerResponse(YoutubePlayerClient.getChain(),
+        final boolean mediaRejected = YoutubePlaybackRecovery.hasFailure(videoId);
+        final YoutubePlayerClient rejectedClient =
+                YoutubePlaybackRecovery.rejectedClient(videoId);
+        if (mediaRejected && YoutubeAuth.isSignedIn()
+                && YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable()
+                && !YoutubePlayerClient.getAccountChain().isEmpty()) {
+            // An OK anonymous player response does not mean its media URLs can be downloaded.
+            // A signed-in retry must reach Safari/Studio even for an unrestricted watch page.
+            final PlayerResult refused = new PlayerResult(
+                    rejectedClient == null ? YoutubePlayerClient.VISIONOS : rejectedClient,
+                    new JsonObject(), "",
+                    new ContentNotAvailableException("YouTube rejected the media request"));
+            return getAccountPlayerResponse(refused, YoutubePlayerClient.getAccountChain(),
+                    localization, videoId);
+        }
+        final List<YoutubePlayerClient> configuredClients = YoutubePlayerClient.getChain();
+        final List<YoutubePlayerClient> alternatives = configuredClients.stream()
+                .filter(client -> client != rejectedClient).toList();
+        // If remote configuration allows only one client, refresh its URLs once instead.
+        final PlayerResult result = getPlayerResponse(alternatives.isEmpty()
+                        ? configuredClients : alternatives,
                 CLIENT_HEALTH, contentCountry, localization, videoId);
         if (result.failure() == null) {
             return result;
@@ -289,6 +322,46 @@ public final class YoutubeStreamHelper {
         // The clients which take an account are only asked once the others refused the video
         return getAccountPlayerResponse(result, YoutubePlayerClient.getAccountChain(),
                 localization, videoId);
+    }
+
+    /**
+     * Requests streams for a direct-file download.
+     *
+     * <p>
+     * A file needs streams which are served whole from one address, so {@code WEB_SAFARI}, which
+     * only has an HLS playlist of segments, is never asked. The clients which take no account
+     * are tried first, as for playback: they return every quality with the video and the audio
+     * apart, which the downloader merges. YouTube Studio is only asked when they refuse the
+     * video, as it only has the 360p stream with video and audio in one, see
+     * {@link YoutubePlayerClient#hasOnlyMuxedFormats()}. A playback failure of the video does not
+     * change this, as the downloader refreshes its own links.
+     * </p>
+     *
+     * @param contentCountry the requested country
+     * @param localization the requested language
+     * @param videoId the video to download
+     * @return the player response and any refusal from YouTube
+     */
+    @Nonnull
+    public static PlayerResult getDownloadPlayerResponse(
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final Localization localization,
+            @Nonnull final String videoId) throws IOException, ExtractionException {
+        final PlayerResult result = getPlayerResponse(YoutubePlayerClient.getChain(),
+                CLIENT_HEALTH, contentCountry, localization, videoId);
+        if (result.failure() == null) {
+            return result;
+        }
+
+        final List<YoutubePlayerClient> accountClients = YoutubePlayerClient.getAccountChain()
+                .stream().filter(client -> client != YoutubePlayerClient.WEB_SAFARI).toList();
+        if (accountClients.isEmpty() || !canAnAccountHelp(result)) {
+            YoutubeDiagnostics.log(() -> "The download is not asked of the clients with an "
+                    + "account: " + (accountClients.isEmpty() ? "none can be saved as a file"
+                    : "nobody is signed in, or an account does not change this refusal"));
+            return result;
+        }
+        return getAccountPlayerResponse(result, accountClients, localization, videoId);
     }
 
     /**
@@ -321,16 +394,16 @@ public final class YoutubeStreamHelper {
      * The page of the video is requested as the account first. It says whether YouTube takes the
      * cookies for a signed in user and whether the account may watch the video, and it has the
      * session which the requests of the account must agree with, see
-     * {@link YoutubeAccountSession}. If the account may watch the video, the clients which take an
-     * account are asked for its streams with that session, and the challenges of their streams
-     * are solved with the JavaScript player.
+     * {@link YoutubeAccountSession}. If the page allows playback or reports an age restriction,
+     * the clients which take an account are asked for its streams with that session. YouTube
+     * Studio may serve the video even when the watch page reports an age restriction. The
+     * challenges of the streams are solved with the JavaScript player.
      * </p>
      *
      * @param refused the answer of the clients which take no account
      * @param clients the clients which take an account, in the order in which they are tried
      * @return the response of the first client which can be used, otherwise {@code refused}, with
-     * the reason of the page of the video if it gives one, as no client does better for the
-     * account than its own page
+     * the reason of the page of the video if it gives one
      */
     @Nonnull
     static PlayerResult getAccountPlayerResponse(@Nonnull final PlayerResult refused,
@@ -357,21 +430,67 @@ public final class YoutubeStreamHelper {
             return refused;
         }
 
+        PlayerResult accountRefusal = refused;
         if (!session.isPlayable()) {
             final Failure pageFailure = findFailure(refused.client(), session.playerResponse(),
                     videoId);
-            return pageFailure == null ? refused : new PlayerResult(refused.client(),
+            accountRefusal = pageFailure == null ? refused : new PlayerResult(refused.client(),
                     refused.playerResponse(), refused.cpn(), pageFailure.exception());
+            if (pageFailure == null
+                    || !(pageFailure.exception() instanceof AgeRestrictedContentException)) {
+                return accountRefusal;
+            }
+            YoutubeDiagnostics.log(() -> "The watch page is age-restricted for the signed in "
+                    + "account; trying the account clients");
         }
 
+        final YoutubePlayerClient rejectedClient =
+                YoutubePlaybackRecovery.rejectedClient(videoId);
         for (final YoutubePlayerClient client : clients) {
+            if (client == rejectedClient) {
+                YoutubeDiagnostics.log(() -> client.name()
+                        + ": skipped after a media request rejection");
+                continue;
+            }
+            if (client == YoutubePlayerClient.WEB_SAFARI
+                    && YoutubeSafariHls.hasPlaybackFailure(videoId)) {
+                YoutubeDiagnostics.log(() -> "WEB_SAFARI: skipped after a playback failure");
+                continue;
+            }
             final String cpn = generateContentPlaybackNonce();
-            final JsonObject response = requestAccountPlayerResponse(client, session,
-                    localization, videoId);
+            final JsonObject response;
+            try {
+                response = requestAccountPlayerResponse(client, session, localization,
+                        videoId, cpn);
+            } catch (final IOException | ExtractionException e) {
+                if (client != YoutubePlayerClient.WEB_SAFARI
+                        || e instanceof InterruptedIOException
+                        || Thread.currentThread().isInterrupted()) {
+                    throw e;
+                }
+                YoutubeDiagnostics.log(() -> "WEB_SAFARI: request failed; trying Studio ("
+                        + e.getClass().getSimpleName() + ")");
+                continue;
+            }
             final Failure failure = findFailure(client, response, videoId);
             YoutubeDiagnostics.log(() -> describe(client, response, failure));
             if (failure != null) {
                 continue;
+            }
+            if (client == YoutubePlayerClient.WEB_SAFARI) {
+                try {
+                    YoutubeSafariHls.prepare(videoId, response.getObject(STREAMING_DATA),
+                            client.getUserAgent(localization), localization);
+                    return new PlayerResult(client, response, cpn, null);
+                } catch (final IOException | ExtractionException e) {
+                    if (e instanceof InterruptedIOException
+                            || Thread.currentThread().isInterrupted()) {
+                        throw e;
+                    }
+                    YoutubeDiagnostics.log(() -> "WEB_SAFARI: no usable HLS streams; "
+                            + "trying Studio (" + e.getClass().getSimpleName() + ")");
+                    continue;
+                }
             }
             removeFormatsWithoutAnAddress(response.getObject(STREAMING_DATA));
             if (client.hasOnlyMuxedFormats()) {
@@ -400,7 +519,7 @@ public final class YoutubeStreamHelper {
             }
             return new PlayerResult(client, response, cpn, null);
         }
-        return refused;
+        return accountRefusal;
     }
 
     /**
@@ -419,7 +538,8 @@ public final class YoutubeStreamHelper {
             @Nonnull final YoutubePlayerClient client,
             @Nonnull final YoutubeAccountSession session,
             @Nonnull final Localization localization,
-            @Nonnull final String videoId) throws IOException, ExtractionException {
+            @Nonnull final String videoId,
+            @Nonnull final String cpn) throws IOException, ExtractionException {
         final InnertubeClientRequestInfo info = client.createRequestInfo();
         final String userAgent = client.getUserAgent(localization);
 
@@ -436,6 +556,15 @@ public final class YoutubeStreamHelper {
         final JsonObject clientContext = context.getObject("client");
         // The browser is the one which the streams are requested with, whatever the page says
         clientContext.put("userAgent", userAgent);
+        if (client == YoutubePlayerClient.WEB_SAFARI) {
+            clientContext.put("clientName", ClientsConstants.WEB_CLIENT_NAME);
+            clientContext.put("browserName", "Safari");
+            clientContext.put("browserVersion", "15.5");
+            clientContext.put("osName", "Macintosh");
+            clientContext.put("osVersion", "10_15_7");
+        }
+        // The body, headers and media proof must describe the same signed-in session.
+        clientContext.put("visitorData", session.visitorData());
         clientContext.put("hl", localization.getLanguageCode());
         clientContext.put("timeZone", "UTC");
         clientContext.put("utcOffsetMinutes", 0);
@@ -454,9 +583,18 @@ public final class YoutubeStreamHelper {
         final JsonObject bodyObject = new JsonObject();
         bodyObject.put("context", context);
         bodyObject.put("videoId", videoId);
+        bodyObject.put("cpn", cpn);
         bodyObject.put("playbackContext", playbackContext);
         bodyObject.put("contentCheckOk", true);
         bodyObject.put("racyCheckOk", true);
+
+        final PoTokenResult tokens = client == YoutubePlayerClient.WEB_CREATOR
+                ? getAccountPoToken(config, session, videoId) : null;
+        if (tokens != null && !isNullOrEmpty(tokens.playerRequestPoToken)) {
+            final JsonObject integrity = new JsonObject();
+            integrity.put("poToken", tokens.playerRequestPoToken);
+            bodyObject.put("serviceIntegrityDimensions", integrity);
+        }
 
         final Object clientId = config.get("INNERTUBE_CONTEXT_CLIENT_NAME");
         final Map<String, List<String>> headers = new HashMap<>();
@@ -472,10 +610,60 @@ public final class YoutubeStreamHelper {
 
         final byte[] body = JsonWriter.string(bodyObject).getBytes(StandardCharsets.UTF_8);
         final String url = YOUTUBEI_V1_URL + PLAYER + "?" + DISABLE_PRETTY_PRINT_PARAMETER;
-        return YoutubeRetry.withRetry(() ->
+        final JsonObject response = YoutubeRetry.withRetry(() ->
                 JsonUtils.toJsonObject(getValidJsonResponseBody(
                         YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
                                 url, accountHeaders, body, localization)))));
+        if (tokens != null && !isNullOrEmpty(tokens.streamingDataPoToken)
+                && response.has(STREAMING_DATA)) {
+            response.getObject(STREAMING_DATA).put(STREAMING_PO_TOKEN,
+                    tokens.streamingDataPoToken);
+        }
+        return response;
+    }
+
+    @Nullable
+    private static PoTokenResult getAccountPoToken(@Nonnull final JsonObject config,
+                                                   @Nonnull final YoutubeAccountSession session,
+                                                   @Nonnull final String videoId)
+            throws InterruptedIOException {
+        final PoTokenProvider provider = poTokenProvider;
+        if (provider == null) {
+            return null;
+        }
+        boolean contentBound = false;
+        for (final Object value : config.getObject("WEB_PLAYER_CONTEXT_CONFIGS").values()) {
+            if (value instanceof JsonObject) {
+                final String flags = ((JsonObject) value)
+                        .getString("serializedExperimentFlags", "");
+                contentBound |= "true".equals(Parser.compatParseMap(flags)
+                        .get("html5_generate_content_po_token"));
+            }
+        }
+        final String identifier = contentBound ? videoId : session.userSessionId();
+        if (isNullOrEmpty(identifier)) {
+            YoutubeDiagnostics.log(() -> "WEB_CREATOR: media proof unavailable; "
+                    + "the account page has no session identifier");
+            return null;
+        }
+        try {
+            final PoTokenResult result = provider.getWebClientPoToken(videoId,
+                    session.visitorData(), identifier);
+            // Never replace signed-in visitor data with an anonymous provider's visitor data.
+            if (result != null && session.visitorData().equals(result.visitorData)) {
+                YoutubeDiagnostics.log(() -> "WEB_CREATOR: media proof "
+                        + (isNullOrEmpty(result.streamingDataPoToken) ? "missing" : "available"));
+                return result;
+            }
+        } catch (final RuntimeException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedIOException("Playback proof generation was interrupted");
+            }
+            // WebView may be missing or fail. Keep the existing Studio fallback usable.
+            YoutubeDiagnostics.log(() -> "WEB_CREATOR: media proof provider failed ("
+                    + e.getClass().getSimpleName() + ")");
+        }
+        return null;
     }
 
     /**
@@ -631,7 +819,7 @@ public final class YoutubeStreamHelper {
                 withDrm += format.getArray("drmFamilies").isEmpty() ? 0 : 1;
             }
         }
-        return client.getClientName() + ": " + playability.getString("status", "no status")
+        return client.name() + ": " + playability.getString("status", "no status")
                 + (playability.has("reason") ? " (" + playability.getString("reason") + ")" : "")
                 + " [logged_in=" + getLoggedIn(response) + "]"
                 + ", " + formats.size() + " formats and " + adaptiveFormats.size()
@@ -912,6 +1100,12 @@ public final class YoutubeStreamHelper {
         }
 
         final String reason = playabilityStatus.getString("reason");
+
+        if (status.equalsIgnoreCase("age_check_required")
+                || status.equalsIgnoreCase("age_verification_required")) {
+            throw new AgeRestrictedContentException(
+                    isNullOrEmpty(reason) ? "This video is age-restricted" : reason);
+        }
 
         if (reason != null) {
             if (status.equalsIgnoreCase("login_required")) {

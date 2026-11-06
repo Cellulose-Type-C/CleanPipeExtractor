@@ -352,6 +352,8 @@ public class YoutubeService extends StreamingService {
      */
     public void onNetworkChanged() {
         YoutubeStreamHelper.clearVisitorDataCache();
+        YoutubeSafariHls.clearPlaybackFailures();
+        YoutubePlaybackRecovery.clearFailures();
         YoutubeStreamHelper.clearClientHealth();
     }
 
@@ -458,6 +460,8 @@ public class YoutubeService extends StreamingService {
      */
     public void onAccountChanged() {
         YoutubeStreamHelper.clearVisitorDataCache();
+        YoutubeSafariHls.clearPlaybackFailures();
+        YoutubePlaybackRecovery.clearFailures();
     }
 
     /**

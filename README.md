@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/TeamNewPipe/CleanPipeExtractor/actions/workflows/ci.yml/badge.svg?branch=dev&event=schedule)](https://github.com/TeamNewPipe/CleanPipeExtractor/actions/workflows/ci.yml) [![JIT Pack Badge](https://jitpack.io/v/teamnewpipe/CleanPipeExtractor.svg)](https://jitpack.io/#teamnewpipe/CleanPipeExtractor) [JDoc](https://teamnewpipe.github.io/CleanPipeExtractor/javadoc/) • [Documentation](https://teamnewpipe.github.io/documentation/)
 
-CleanPipe Extractor is a library for extracting things from streaming sites. It is a core component of [NewPipe](https://github.com/TeamNewPipe/NewPipe), but could be used independently.
+CleanPipe Extractor is a library for extracting video details, playable stream links, and other data from YouTube. It can be used independently of the CleanPipe app.
 
 ## Usage
 
@@ -58,15 +58,14 @@ Another approach would be to use the local Maven repository, here's a gist of ho
 > [!TIP]
 > Tip for Android Studio users: After you make changes and run the `install` task, use the menu option `File → "Sync with File System"` to refresh the library in your project.
 
-## Supported sites
+## Supported site
 
-The following sites are currently supported:
+Only YouTube is supported. Its service ID remains `0`.
 
-- YouTube
-- SoundCloud
-- media.ccc.de
-- PeerTube (no P2P)
-- Bandcamp
+Apps switching from the version with multiple services must remove references to the other
+services. Their service IDs, names, and URLs are no longer recognized, and saved items from those
+services cannot be opened with this library. The Java package names remain
+`org.schabi.newpipe.extractor`.
 
 ## License
 

@@ -1,5 +1,6 @@
 package org.schabi.newpipe.extractor.services.youtube;
 
+import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 /**
@@ -51,4 +52,24 @@ public interface PoTokenProvider {
      */
     @Nullable
     PoTokenResult getWebClientPoToken(String videoId);
+
+    /**
+     * Gets web tokens for the actual signed-in playback session.
+     *
+     * <p>The streaming identifier is either the video ID, when the client configuration enables
+     * content-bound tokens, or the account session ID. A token for an unrelated anonymous visitor
+     * must not be substituted. Providers which only implement the older anonymous API can return
+     * no token here without changing the working account fallback.</p>
+     *
+     * @param videoId the video for the player request token
+     * @param visitorData the visitor data of the signed-in watch page
+     * @param streamingIdentifier the identifier to bind the media token to
+     * @return the session's tokens, or null if unsupported
+     */
+    @Nullable
+    default PoTokenResult getWebClientPoToken(@Nonnull final String videoId,
+                                              @Nonnull final String visitorData,
+                                              @Nonnull final String streamingIdentifier) {
+        return null;
+    }
 }

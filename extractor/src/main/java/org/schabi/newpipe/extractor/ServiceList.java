@@ -1,9 +1,5 @@
 package org.schabi.newpipe.extractor;
 
-import org.schabi.newpipe.extractor.services.bandcamp.BandcampService;
-import org.schabi.newpipe.extractor.services.media_ccc.MediaCCCService;
-import org.schabi.newpipe.extractor.services.peertube.PeertubeService;
-import org.schabi.newpipe.extractor.services.soundcloud.SoundcloudService;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeService;
 
 import java.util.List;
@@ -27,7 +23,7 @@ import java.util.List;
  */
 
 /**
- * A list of supported services.
+ * The YouTube service supported by CleanPipe Extractor.
  */
 @SuppressWarnings({"ConstantName", "InnerAssignment"}) // keep unusual names and inner assignments
 public final class ServiceList {
@@ -36,17 +32,8 @@ public final class ServiceList {
     }
 
     public static final YoutubeService YouTube = new YoutubeService(0);
-    public static final SoundcloudService SoundCloud = new SoundcloudService(1);
-    public static final MediaCCCService MediaCCC = new MediaCCCService(2);
-    public static final PeertubeService PeerTube = new PeertubeService(3);
-    public static final BandcampService Bandcamp = new BandcampService(4);
 
-    /**
-     * When creating a new service, put this service in the end of this list,
-     * and give it the next free id.
-     */
-    private static final List<StreamingService> SERVICES = List.of(
-            YouTube, SoundCloud, MediaCCC, PeerTube, Bandcamp);
+    private static final List<StreamingService> SERVICES = List.of(YouTube);
 
     /**
      * Get all the supported services.

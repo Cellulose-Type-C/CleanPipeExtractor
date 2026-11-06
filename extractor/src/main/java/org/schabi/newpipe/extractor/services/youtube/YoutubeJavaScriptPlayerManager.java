@@ -48,7 +48,8 @@ public final class YoutubeJavaScriptPlayerManager {
     private static final Duration EXTRACTION_FAILURE_TIME_TO_LIVE = Duration.ofMinutes(5);
 
     private static final YoutubeJavaScriptPlayerCache CACHE = new YoutubeJavaScriptPlayerCache(
-            YoutubeJavaScriptExtractor::extractJavaScriptPlayerCode,
+            YoutubeJavaScriptExtractor::extractJavaScriptPlayer,
+            YoutubeJavaScriptExtractor::extractJavaScriptPlayerUrl,
             YoutubeSignatureUtils::getSignatureTimestamp,
             PLAYER_TIME_TO_LIVE,
             PLAYER_REFRESH_RETRY_DELAY,
@@ -191,7 +192,8 @@ public final class YoutubeJavaScriptPlayerManager {
         }
         requireRuntime();
         try {
-            return streamingUrl.replace(obfuscated, SOLVER.solveN(videoId, obfuscated));
+            return YoutubeThrottlingParameterUtils.replaceThrottlingParameter(
+                    streamingUrl, SOLVER.solveN(videoId, obfuscated));
         } catch (final IOException | ExtractionException e) {
             throw asParsingException("Could not deobfuscate the throttling parameter", e);
         }

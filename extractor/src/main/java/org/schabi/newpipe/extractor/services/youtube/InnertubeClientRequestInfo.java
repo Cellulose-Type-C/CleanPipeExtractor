@@ -181,6 +181,19 @@ public final class InnertubeClientRequestInfo {
     }
 
     @Nonnull
+    static InnertubeClientRequestInfo ofWebSafariClient(
+            @Nonnull final YoutubeClientProfile profile,
+            @Nonnull final String userAgent) {
+        final InnertubeClientRequestInfo info = new InnertubeClientRequestInfo(
+                new ClientInfo(WEB_CLIENT_NAME, profile.clientVersion(), WEB_CLIENT_ID,
+                        null, null),
+                new DeviceInfo(DESKTOP_CLIENT_PLATFORM, null, null, "Macintosh",
+                        "10_15_7", -1));
+        info.clientInfo.userAgent = userAgent;
+        return info;
+    }
+
+    @Nonnull
     static InnertubeClientRequestInfo ofWebCreatorClient(
             @Nonnull final YoutubeClientProfile profile,
             @Nonnull final String userAgent) {

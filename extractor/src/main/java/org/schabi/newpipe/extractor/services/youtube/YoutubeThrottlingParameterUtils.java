@@ -42,4 +42,16 @@ final class YoutubeThrottlingParameterUtils {
             return null;
         }
     }
+    /** Replace only the n query value, leaving the path and other query values unchanged. */
+    @Nonnull
+    static String replaceThrottlingParameter(@Nonnull final String streamingUrl,
+                                             @Nonnull final String solved) {
+        final java.util.regex.Matcher matcher = THROTTLING_PARAM_PATTERN.matcher(streamingUrl);
+        if (!matcher.find()) {
+            return streamingUrl;
+        }
+        return streamingUrl.substring(0, matcher.start(1)) + solved
+                + streamingUrl.substring(matcher.end(1));
+    }
+
 }

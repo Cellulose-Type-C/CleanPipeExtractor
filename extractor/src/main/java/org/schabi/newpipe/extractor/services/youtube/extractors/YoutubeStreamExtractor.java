@@ -64,6 +64,7 @@ import org.schabi.newpipe.extractor.services.youtube.YoutubeBackgroundExecutor;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeMetaInfoHelper;
 import org.schabi.newpipe.extractor.services.youtube.YoutubePlayerClient;
+import org.schabi.newpipe.extractor.services.youtube.YoutubeSafariHls;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeChannelLinkHandlerFactory;
@@ -125,6 +126,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
      * The client which the player response and the streaming data come from.
      */
     private YoutubePlayerClient streamingClient;
+    private boolean forDownload;
     @Nullable
     private JsonObject clientStreamingData;
 
@@ -144,6 +146,18 @@ public class YoutubeStreamExtractor extends StreamExtractor {
 
     public YoutubeStreamExtractor(final StreamingService service, final LinkHandler linkHandler) {
         super(service, linkHandler);
+    }
+
+    /**
+     * Select direct-file streams for this extractor without changing concurrent playback requests.
+     *
+     * @param enabled whether streams will be used by the file downloader
+     */
+    public void setForDownload(final boolean enabled) {
+        if (isPageFetched()) {
+            throw new IllegalStateException("Set download mode before fetching the page");
+        }
+        forDownload = enabled;
     }
 
     /*//////////////////////////////////////////////////////////////////////////
@@ -612,6 +626,9 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     @Override
     public String getHlsUrl() throws ParsingException {
         assertPageFetched();
+        if (streamingClient == YoutubePlayerClient.WEB_SAFARI && clientStreamingData != null) {
+            return clientStreamingData.getString("hlsManifestUrl", "");
+        }
 
         // Return HLS manifest of an Apple client first because on livestreams, the HLS manifest
         // returned has separated audio and video streams
@@ -660,6 +677,9 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     @Override
     public List<VideoStream> getVideoStreams() throws ExtractionException {
         assertPageFetched();
+        if (streamingClient == YoutubePlayerClient.WEB_SAFARI) {
+            return YoutubeSafariHls.getVideoStreams(clientStreamingData);
+        }
         return getItags(FORMATS, ItagItem.ItagType.VIDEO,
                 getVideoStreamBuilderHelper(false), "video");
     }
@@ -863,8 +883,10 @@ public class YoutubeStreamExtractor extends StreamExtractor {
                                      @Nonnull final ContentCountry contentCountry,
                                      @Nonnull final String videoId) throws IOException,
             ExtractionException {
-        final YoutubeStreamHelper.PlayerResult result = YoutubeStreamHelper.getPlayerResponse(
-                contentCountry, localization, videoId);
+        final YoutubeStreamHelper.PlayerResult result = forDownload
+                ? YoutubeStreamHelper.getDownloadPlayerResponse(contentCountry, localization,
+                        videoId)
+                : YoutubeStreamHelper.getPlayerResponse(contentCountry, localization, videoId);
 
         // Set before throwing, as the error message of the response is read after a failure
         playerResponse = result.playerResponse();
@@ -917,12 +939,14 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     }
 
     /**
-     * Sets the metadata and the thumbnails from the WEB player response, falling back to the
-     * streaming client one if there is none or it can't be parsed.
+     * Sets the WEB metadata, preferring thumbnails from a successful signed-in player response.
+     * Anonymous WEB thumbnails can be blurred even when the account is allowed to watch.
      *
      * @param webPlayerResponse the result of {@link #fetchWebClientMetadata}
      */
     private void setMetadataAndThumbnails(@Nullable final JsonObject webPlayerResponse) {
+        final JsonArray streamingThumbnails = playerResponse.getObject(VIDEO_DETAILS)
+                .getObject(THUMBNAIL).getArray(THUMBNAILS);
         try {
             if (webPlayerResponse == null) {
                 throw new IllegalStateException("No WEB player response");
@@ -933,23 +957,25 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             playerMicroFormatRenderer = webPlayerResponse.getObject("microformat")
                     .getObject("playerMicroformatRenderer");
 
-            // Try to use web player response thumbnails first, as they should contain higher
-            // quality ones than mobile clients
             final JsonObject thumbnailWebJsonObj = webPlayerResponse.getObject(VIDEO_DETAILS)
                     .getObject(THUMBNAIL);
-            if (thumbnailWebJsonObj.containsKey(THUMBNAILS)) {
+            final boolean hasAccountThumbnails = streamingClient != null
+                    && streamingClient.requiresAccount()
+                    && streamingThumbnails.streamAsJsonObjects()
+                    .anyMatch(thumbnail -> !isNullOrEmpty(thumbnail.getString("url")));
+            if (hasAccountThumbnails) {
+                thumbnailsArray = streamingThumbnails;
+            } else if (thumbnailWebJsonObj.getArray(THUMBNAILS).streamAsJsonObjects()
+                    .anyMatch(thumbnail -> !isNullOrEmpty(thumbnail.getString("url")))) {
+                // WEB usually has higher quality images than the anonymous mobile clients.
                 thumbnailsArray = thumbnailWebJsonObj.getArray(THUMBNAILS);
             } else {
-                thumbnailsArray = playerResponse.getObject(VIDEO_DETAILS)
-                        .getObject(THUMBNAIL)
-                        .getArray(THUMBNAILS);
+                thumbnailsArray = streamingThumbnails;
             }
         } catch (final Exception e) {
             // Set thumbnails from playerResponse
             playerMicroFormatRenderer = new JsonObject();
-            thumbnailsArray = playerResponse.getObject(VIDEO_DETAILS)
-                    .getObject(THUMBNAIL)
-                    .getArray(THUMBNAILS);
+            thumbnailsArray = streamingThumbnails;
         }
     }
 
@@ -1201,6 +1227,8 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             return java.util.stream.Stream.empty();
         }
 
+        final String streamingPoToken = streamingData.getString(
+                YoutubeStreamHelper.STREAMING_PO_TOKEN, poToken);
         return streamingData.getArray(streamingDataKey).streamAsJsonObjects()
                 .filter(formatData -> formatData.getArray("drmFamilies").isEmpty())
                 .map(formatData -> {
@@ -1208,7 +1236,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
                         final ItagItem itagItem = ItagItem.getItag(formatData.getInt("itag"));
                         if (itagItem.itagType == itagTypeWanted) {
                             return buildAndAddItagInfoToList(videoId, formatData, itagItem,
-                                    itagItem.itagType, contentPlaybackNonce, poToken);
+                                    itagItem.itagType, contentPlaybackNonce, streamingPoToken);
                         }
                     } catch (final ExtractionException ignored) {
                         // If the itag is not supported, the n parameter of HTML5 clients cannot be
@@ -1257,7 +1285,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         streamUrl += "&" + CPN + "=" + contentPlaybackNonce;
 
         // Add the poToken, if there is one
-        if (poToken != null) {
+        if (!isNullOrEmpty(poToken)) {
             streamUrl += "&pot=" + poToken;
         }
 
@@ -1550,8 +1578,8 @@ public class YoutubeStreamExtractor extends StreamExtractor {
      * Set the {@link PoTokenProvider} instance to be used for fetching {@code poToken}s.
      *
      * <p>
-     * <b>This method currently doesn't do anything, as the extractor doesn't use any client
-     * supporting poTokens until SABR support is added to the extractor.</b>
+     * The provider supplies playback proof for signed-in Studio requests and media URLs.
+     * Safari HLS and the anonymous mobile clients keep their existing request paths.
      * </p>
      *
      * <p>
@@ -1577,6 +1605,6 @@ public class YoutubeStreamExtractor extends StreamExtractor {
      */
     @SuppressWarnings("unused")
     public static void setPoTokenProvider(@Nullable final PoTokenProvider poTokenProvider) {
-        // Nothing to do for now, see why in the Javadoc
+        YoutubeStreamHelper.setPoTokenProvider(poTokenProvider);
     }
 }

@@ -30,29 +30,43 @@ class YoutubeJavaScriptPlayerCacheTest {
     private FakePlayer fake;
     private YoutubeJavaScriptPlayerCache cache;
 
-    /** Plays the roles of YouTube's player and of the code which extracts data from it. */
+    /** Plays the roles of YouTube's player, of its address and of the code which extracts from it. */
     private static final class FakePlayer
             implements YoutubeJavaScriptPlayerCache.CodeFetcher,
+            YoutubeJavaScriptPlayerCache.UrlFetcher,
             YoutubeJavaScriptPlayerCache.Processor {
+        String url = "https://www.youtube.com/s/player/hash1/base.js";
         String code = "player-v1";
+        ParsingException urlFetchFailure;
         ParsingException fetchFailure;
         ParsingException timestampFailure;
         RuntimeException timestampRuntimeFailure;
         /** The timestamp of the player with this code, or the default if there is none. */
         String timestamp = "20000";
+        final AtomicInteger urlLookups = new AtomicInteger();
         final AtomicInteger fetches = new AtomicInteger();
         final AtomicInteger timestampExtractions = new AtomicInteger();
         final List<String> fetchedFor = new ArrayList<>();
         final List<String> extractedFrom = new ArrayList<>();
 
         @Override
-        public synchronized String fetch(final String videoId) throws ParsingException {
+        public synchronized String fetchUrl(final String videoId) throws ParsingException {
+            urlLookups.incrementAndGet();
+            if (urlFetchFailure != null) {
+                throw urlFetchFailure;
+            }
+            return url;
+        }
+
+        @Override
+        public synchronized YoutubeJavaScriptExtractor.PlayerFile fetch(final String videoId)
+                throws ParsingException {
             fetches.incrementAndGet();
             fetchedFor.add(videoId);
             if (fetchFailure != null) {
                 throw fetchFailure;
             }
-            return code;
+            return new YoutubeJavaScriptExtractor.PlayerFile(url, code);
         }
 
         @Override
@@ -73,7 +87,7 @@ class YoutubeJavaScriptPlayerCacheTest {
     void setUp() {
         nanos = new AtomicLong();
         fake = new FakePlayer();
-        cache = new YoutubeJavaScriptPlayerCache(fake, fake, TTL, RETRY_DELAY, FAILURE_TTL,
+        cache = new YoutubeJavaScriptPlayerCache(fake, fake, fake, TTL, RETRY_DELAY, FAILURE_TTL,
                 nanos::get);
     }
 
@@ -106,16 +120,18 @@ class YoutubeJavaScriptPlayerCacheTest {
     }
 
     @Test
-    void playerIsFetchedAgainAfterTheTimeToLive() throws Exception {
+    void playerIsLookedForAgainAfterTheTimeToLive() throws Exception {
         cache.getSignatureTimestamp("video");
 
         advance(TTL.minusNanos(1));
         cache.getSignatureTimestamp("video");
-        assertEquals(1, fake.fetches.get());
+        assertEquals(0, fake.urlLookups.get());
 
         advance(Duration.ofNanos(1));
         cache.getSignatureTimestamp("video");
-        assertEquals(2, fake.fetches.get());
+        // Only the address is looked for, which is enough to know the player did not change
+        assertEquals(1, fake.urlLookups.get());
+        assertEquals(1, fake.fetches.get());
     }
 
     @Test
@@ -125,30 +141,62 @@ class YoutubeJavaScriptPlayerCacheTest {
         advance(TTL);
         cache.getSignatureTimestamp("video");
 
-        assertEquals(2, fake.fetches.get());
+        // The address is still the same, so the player itself is not downloaded again
+        assertEquals(1, fake.fetches.get());
         assertEquals(1, fake.timestampExtractions.get());
     }
 
     @Test
-    void newPlayerReplacesWhatWasExtractedFromTheOldOne() throws Exception {
+    void aChangedAddressDownloadsTheNewPlayer() throws Exception {
         assertEquals(20000, cache.getSignatureTimestamp("video"));
 
         advance(TTL);
+        fake.url = "https://www.youtube.com/s/player/hash2/base.js";
         fake.code = "player-v2";
         fake.timestamp = "20001";
 
         // The timestamp of the old player must not be used with the new one
         assertEquals(20001, cache.getSignatureTimestamp("video"));
+        assertEquals(2, fake.fetches.get());
         assertEquals(List.of("player-v1", "player-v2"), fake.extractedFrom);
+    }
+
+    @Test
+    void oldPlayerKeepsBeingUsedWhenTheNewAddressCannotBeFound() throws Exception {
+        cache.getSignatureTimestamp("video");
+        advance(TTL);
+        fake.urlFetchFailure = new ParsingException("offline");
+
+        // No exception, and nothing is extracted again
+        assertEquals(20000, cache.getSignatureTimestamp("video"));
+        assertEquals(1, fake.fetches.get());
+        assertEquals(1, fake.timestampExtractions.get());
+
+        // Not tried again for each call
+        cache.getSignatureTimestamp("video");
+        advance(RETRY_DELAY.minusNanos(1));
+        cache.getSignatureTimestamp("video");
+        assertEquals(1, fake.urlLookups.get());
+
+        // Tried again later, and the new player is used once it can be found
+        fake.urlFetchFailure = null;
+        fake.url = "https://www.youtube.com/s/player/hash2/base.js";
+        fake.code = "player-v2";
+        fake.timestamp = "20001";
+        advance(Duration.ofNanos(1));
+        assertEquals(20001, cache.getSignatureTimestamp("video"));
+        assertEquals(2, fake.fetches.get());
     }
 
     @Test
     void oldPlayerKeepsBeingUsedWhenTheNewOneCannotBeFetched() throws Exception {
         cache.getSignatureTimestamp("video");
         advance(TTL);
+        fake.url = "https://www.youtube.com/s/player/hash2/base.js";
         fake.fetchFailure = new ParsingException("offline");
 
-        // No exception, and nothing is extracted again
+        // No exception, and nothing is extracted again. The fetch counter counts the failed
+        // download attempt too (the URL lookup does not download).
         assertEquals(20000, cache.getSignatureTimestamp("video"));
         assertEquals(2, fake.fetches.get());
         assertEquals(1, fake.timestampExtractions.get());
@@ -201,6 +249,7 @@ class YoutubeJavaScriptPlayerCacheTest {
 
         // A different player may well work, even before the failure has expired
         advance(TTL);
+        fake.url = "https://www.youtube.com/s/player/hash2/base.js";
         fake.code = "player-v2";
         fake.timestampFailure = null;
 

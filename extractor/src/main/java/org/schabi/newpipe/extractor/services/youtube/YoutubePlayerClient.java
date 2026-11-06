@@ -33,10 +33,11 @@ import static org.schabi.newpipe.extractor.services.youtube.ClientsConstants.VIS
  * which streams are extracted.
  *
  * <p>
- * All of them work without signing in and return streaming URLs which can be used as they are:
+ * The mobile clients work without signing in and return usable streaming URLs:
  * there is no signature to decipher and no {@code n} parameter to transform, so none of them needs
- * the JavaScript player. The {@code WEB}, {@code MWEB} and TV clients are not in this list because
- * YouTube refuses to serve them without proof of origin ({@code poToken}) or a signed-in user.
+ * the JavaScript player. The signed-in clients below use the JavaScript
+ * player. Safari uses HLS; Studio keeps only its combined 360p stream. Other browser formats
+ * require proof of origin ({@code poToken}) or a transport which is not supported here.
  * </p>
  *
  * <p>
@@ -105,13 +106,20 @@ public enum YoutubePlayerClient {
             Traits.MOBILE),
 
     /**
-     * YouTube Studio, the website of the creators, which is the one which YouTube still serves
-     * the streams of age restricted videos to for a signed in user, where the app of the
-     * televisions and the embedded player are refused. It is asked for a signed in user after the
-     * clients above refused a video. Its streams need the JavaScript player, see
-     * {@link YoutubeJavaScriptRuntime}, and only its muxed stream (360p) can be played: the
-     * others are refused without a proof of origin ({@code poToken}), or are only served by the
-     * protocol which the extractor does not have (SABR). yt-dlp only offers that stream too.
+     * Normal signed-in YouTube using Safari's browser identity. Only combined HLS streams are
+     * offered; unavailable or rejected HLS falls back to Studio.
+     */
+    WEB_SAFARI(ClientsConstants.WEB_CLIENT_NAME,
+            new YoutubeClientProfile(ClientsConstants.WEB_SAFARI_CLIENT_VERSION,
+                    null, null, -1, null, true),
+            profile -> InnertubeClientRequestInfo.ofWebSafariClient(profile,
+                    profile.userAgent() != null ? profile.userAgent()
+                            : ClientsConstants.WEB_SAFARI_USER_AGENT),
+            (profile, localization) -> ClientsConstants.WEB_SAFARI_USER_AGENT,
+            new Traits(true, true, "https://www.youtube.com", false)),
+
+    /**
+     * The working Studio fallback, used when normal signed-in HLS playback is unavailable.
      */
     WEB_CREATOR(ClientsConstants.WEB_CREATOR_CLIENT_NAME,
             new YoutubeClientProfile(WEB_CREATOR_CLIENT_VERSION, null, null, -1, null, true),
@@ -132,7 +140,7 @@ public enum YoutubePlayerClient {
      * user after those of {@link #DEFAULT_CHAIN} refused the video.
      */
     public static final List<YoutubePlayerClient> DEFAULT_ACCOUNT_CHAIN =
-            List.of(WEB_CREATOR);
+            List.of(WEB_SAFARI, WEB_CREATOR);
 
     /**
      * What sets a client apart from the others, apart from its values.
@@ -186,8 +194,8 @@ public enum YoutubePlayerClient {
         this.userAgentFactory = userAgentFactory;
         // The client name is in the "c" parameter of its streaming URLs, which can be followed by
         // other parameters. "ANDROID" must not match the "ANDROID_VR" ones.
-        this.streamingUrlPattern = Pattern.compile("[?&]c=" + Pattern.quote(clientName)
-                + "(?:&|$)");
+        this.streamingUrlPattern = Pattern.compile("(?:[?&]c=|/c/)" + Pattern.quote(clientName)
+                + "(?:[&/?]|$)");
     }
 
     @Nonnull

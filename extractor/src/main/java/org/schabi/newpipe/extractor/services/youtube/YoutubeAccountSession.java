@@ -35,10 +35,9 @@ import java.util.Set;
  * </p>
  *
  * <p>
- * The page also says whether the account may watch the video, with the player response of the
- * website in it: if it may not, for instance because the account is not old enough or not
- * verified, no client which takes the account can do better, and the reason of the page is the one
- * to tell.
+ * The page also gives the player response of the website for the account. An age restriction
+ * there does not rule out playback through YouTube Studio, which is still tried for a signed in
+ * account. Other refusals from the page are returned without asking another client.
  * </p>
  *
  * @param visitorData        the visitor data of the browser

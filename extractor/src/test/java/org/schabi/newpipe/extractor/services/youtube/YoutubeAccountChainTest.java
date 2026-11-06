@@ -16,11 +16,16 @@ import com.grack.nanojson.JsonWriter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.downloader.Downloader;
 import org.schabi.newpipe.extractor.downloader.Request;
 import org.schabi.newpipe.extractor.downloader.Response;
 import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
+import org.schabi.newpipe.extractor.exceptions.ParsingException;
+import org.schabi.newpipe.extractor.stream.VideoStream;
 import org.schabi.newpipe.extractor.localization.ContentCountry;
 import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeStreamHelper.PlayerResult;
@@ -101,6 +106,11 @@ class YoutubeAccountChainTest {
                 + "\"hl\":\"de\"},\"request\":{\"useSsl\":true}}});</script>";
         final List<Sent> studioPageRequests = new ArrayList<>();
         IOException watchPageError;
+        String safariPage = "<html>no configuration</html>";
+        String hlsBody = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000,"
+                + "RESOLUTION=1280x720,CODECS=\"avc1.64001f,mp4a.40.2\"\n720.m3u8\n";
+        int hlsStatus = 200;
+        final List<Sent> hlsRequests = new ArrayList<>();
 
         @Override
         public Response execute(final Request request) throws IOException {
@@ -113,6 +123,13 @@ class YoutubeAccountChainTest {
             }
             if (url.endsWith("/sw.js")) {
                 return text("INNERTUBE_CONTEXT_CLIENT_VERSION\":\"2.20260101.00.00\"");
+            }
+            if (url.equals("https://www.youtube.com")) {
+                return new Response(200, "OK", Map.of(), safariPage, url);
+            }
+            if (url.startsWith("https://manifest.googlevideo.com/")) {
+                hlsRequests.add(new Sent(url, request.headers(), new JsonObject()));
+                return new Response(hlsStatus, "scripted", Map.of(), hlsBody, url);
             }
             if (url.startsWith("https://studio.youtube.com")) {
                 studioPageRequests.add(new Sent(url, request.headers(), new JsonObject()));
@@ -244,7 +261,7 @@ class YoutubeAccountChainTest {
     private static final long NOW = 1_791_000_000L;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         youtube = new ScriptedYoutube();
         account = new Account();
         NewPipe.init(youtube);
@@ -252,6 +269,11 @@ class YoutubeAccountChainTest {
         YoutubeStreamHelper.clearVisitorDataCache();
         YoutubeStreamHelper.clearClientHealth();
         YoutubeRemoteConfig.reset();
+        // The existing cases exercise Studio specifically. Safari has its own cases below.
+        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":0,\"player\":"
+                + "{\"accountChain\":[\"WEB_CREATOR\"]}}");
+        YoutubeSafariHls.clearPlaybackFailures();
+        YoutubeStreamHelper.setPoTokenProvider(null);
         YoutubeJavaScriptPlayerManager.clearAllCaches();
         YoutubeJavaScriptPlayerManager.setPreprocessedPlayerStore(null);
         YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(runtime);
@@ -264,6 +286,8 @@ class YoutubeAccountChainTest {
 
     @AfterEach
     void tearDown() {
+        YoutubeStreamHelper.setPoTokenProvider(null);
+        YoutubeSafariHls.clearPlaybackFailures();
         YoutubeAuth.setProvider(null);
         YoutubeAuth.resetClocks();
         YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(null);
@@ -383,17 +407,79 @@ class YoutubeAccountChainTest {
         assertFalse(page.headers().containsKey("Authorization"));
     }
 
-    @Test
-    void pageWhichDoesNotLetTheAccountWatchTheVideoGivesItsReasonAndNothingElseIsAsked()
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in to confirm your age\"}",
+            "{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"This video may be inappropriate for some users\"}",
+            "{\"status\":\"AGE_CHECK_REQUIRED\",\"reason\":\"Confirma tu edad\"}",
+            "{\"status\":\"AGE_VERIFICATION_REQUIRED\"}"
+    })
+    void signedInAccountTriesStudioWhenTheWatchPageIsAgeRestricted(final String playability)
             throws Exception {
-        // An account which is not verified to be old enough
+        youtube.watchPage = watchPage("user-session||", "0", true, playability);
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+
+        final PlayerResult result = fetch();
+
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.WEB_CREATOR, result.client());
+        assertEquals("WEB_CREATOR", studioRequest().clientName());
+        assertEquals(1, solverRuns.get());
+        final JsonObject streamingData = result.playerResponse().getObject("streamingData");
+        assertEquals(18, streamingData.getArray("formats").getObject(0).getInt("itag"));
+        assertFalse(streamingData.has("adaptiveFormats"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED"})
+    void explicitAgeStatusOfAnonymousClientAlsoReachesStudio(final String status)
+            throws Exception {
+        for (final YoutubePlayerClient client : YoutubePlayerClient.DEFAULT_CHAIN) {
+            youtube.playerAnswers.put(client.getClientName(),
+                    "{\"playabilityStatus\":{\"status\":\"" + status + "\"}}");
+        }
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+
+        final PlayerResult result = fetch();
+
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.WEB_CREATOR, result.client());
+        assertEquals("WEB_CREATOR", studioRequest().clientName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in to confirm\",\"messages\":[\"This is a private video.\"]}",
+            "{\"status\":\"UNPLAYABLE\",\"reason\":\"This video is not available in your country\"}",
+            "{\"status\":\"UNPLAYABLE\",\"reason\":\"This video requires payment\"}",
+            "{\"status\":\"UNPLAYABLE\",\"reason\":\"This video is only available to members\"}",
+            "{\"status\":\"ERROR\",\"reason\":\"This account has been terminated\"}",
+            "{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in to confirm you're not a bot\"}"
+    })
+    void otherWatchPageRefusalsDoNotReachStudio(final String playability) throws Exception {
+        youtube.watchPage = watchPage("user-session||", "0", true, playability);
+
+        final PlayerResult result = fetch();
+
+        assertNotNull(result.failure());
+        assertEquals(1, youtube.watchPageRequests.size());
+        assertTrue(youtube.accountPlayerRequests().isEmpty());
+        assertTrue(youtube.studioPageRequests.isEmpty());
+        assertEquals(0, solverRuns.get());
+    }
+
+    @Test
+    void watchPageAgeRefusalIsKeptIfStudioAlsoFails() throws Exception {
         youtube.watchPage = watchPage("user-session||", "0", true,
-                "{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in to confirm your age\"}");
+                "{\"status\":\"AGE_VERIFICATION_REQUIRED\",\"reason\":\"Verify your age to watch this video\"}");
+        youtube.playerAnswers.put("WEB_CREATOR", "{\"playabilityStatus\":{\"status\":\"UNPLAYABLE\","
+                + "\"reason\":\"The page needs to be reloaded.\"}}");
 
         final PlayerResult result = fetch();
 
         assertInstanceOf(AgeRestrictedContentException.class, result.failure());
-        assertTrue(youtube.accountPlayerRequests().isEmpty());
+        assertEquals("Verify your age to watch this video", result.failure().getMessage());
+        assertEquals("WEB_CREATOR", studioRequest().clientName());
     }
 
     @Test
@@ -610,6 +696,230 @@ class YoutubeAccountChainTest {
         final PlayerResult result = fetch();
 
         assertEquals(16, result.cpn().length());
+        assertEquals(result.cpn(), youtube.accountPlayerRequests().get(0).body().getString("cpn"));
+    }
+
+
+
+    private void installSessionProofProvider(final List<String> identifiers,
+                                              final String returnedVisitor) {
+        org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
+                .setPoTokenProvider(new PoTokenProvider() {
+                    @Override
+                    public PoTokenResult getWebClientPoToken(final String videoId) {
+                        throw new AssertionError("Must not request anonymous proof for an account");
+                    }
+
+                    @Override
+                    public PoTokenResult getWebClientPoToken(final String videoId,
+                                                             final String visitorData,
+                                                             final String identifier) {
+                        assertEquals(VIDEO_ID, videoId);
+                        assertEquals("page-visitor", visitorData);
+                        identifiers.add(identifier);
+                        return new PoTokenResult(returnedVisitor, "player-proof", "media-proof");
+                    }
+                });
+    }
+
+    @Test
+    void studioProofUsesTheSignedInSessionAndTravelsWithTheResponse() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+        final List<String> identifiers = new ArrayList<>();
+        installSessionProofProvider(identifiers, "page-visitor");
+
+        final PlayerResult result = fetch();
+
+        assertNull(result.failure());
+        assertEquals(List.of("user-session"), identifiers);
+        final JsonObject body = youtube.accountPlayerRequests().get(0).body();
+        assertEquals("page-visitor", body.getObject("context").getObject("client")
+                .getString("visitorData"));
+        assertEquals("player-proof", body.getObject("serviceIntegrityDimensions")
+                .getString("poToken"));
+        assertEquals("media-proof", result.playerResponse().getObject("streamingData")
+                .getString(YoutubeStreamHelper.STREAMING_PO_TOKEN));
+    }
+
+    @Test
+    void studioContentProofUsesVideoIdWhenEnabledByTheClient() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+        youtube.studioPage = "<script>ytcfg.set({\"WEB_PLAYER_CONTEXT_CONFIGS\":{\"WEB\":"
+                + "{\"serializedExperimentFlags\":\"html5_generate_content_po_token=true\"}}});"
+                + "</script>";
+        final List<String> identifiers = new ArrayList<>();
+        installSessionProofProvider(identifiers, "page-visitor");
+
+        assertNull(fetch().failure());
+        assertEquals(List.of(VIDEO_ID), identifiers);
+    }
+
+    @Test
+    void proofFromAnUnrelatedVisitorIsNotUsedForStudio() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+        installSessionProofProvider(new ArrayList<>(), "anonymous-visitor");
+
+        final PlayerResult result = fetch();
+
+        assertNull(result.failure());
+        assertFalse(youtube.accountPlayerRequests().get(0).body()
+                .has("serviceIntegrityDimensions"));
+        assertFalse(result.playerResponse().getObject("streamingData")
+                .has(YoutubeStreamHelper.STREAMING_PO_TOKEN));
+    }
+
+    @Test
+    void aBrokenProofProviderKeepsTheWorkingStudioFallback() throws Exception {
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+        YoutubeStreamHelper.setPoTokenProvider(new PoTokenProvider() {
+            @Override
+            public PoTokenResult getWebClientPoToken(final String videoId) {
+                return null;
+            }
+
+            @Override
+            public PoTokenResult getWebClientPoToken(final String videoId,
+                                                     final String visitorData,
+                                                     final String identifier) {
+                throw new IllegalStateException("scripted provider failure");
+            }
+        });
+
+        assertNull(fetch().failure());
+        assertFalse(youtube.accountPlayerRequests().get(0).body()
+                .has("serviceIntegrityDimensions"));
+    }
+
+    // Signed-in Safari and HLS
+
+    private void enableSafari() {
+        YoutubeRemoteConfig.reset();
+        youtube.playerAnswers.put("WEB", playable("\"hlsManifestUrl\":"
+                + "\"https://manifest.googlevideo.com/master/index.m3u8\""));
+        youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
+    }
+
+    private JsonObject prepareHls(final String url) throws Exception {
+        final JsonObject data = new JsonObject();
+        data.put("hlsManifestUrl", url);
+        YoutubeSafariHls.prepare(VIDEO_ID, data, ClientsConstants.WEB_SAFARI_USER_AGENT,
+                Localization.DEFAULT);
+        return data;
+    }
+
+    @Test
+    void safariIsTriedBeforeStudioAndExposesHlsQualities() throws Exception {
+        enableSafari();
+        final PlayerResult result = fetch();
+        assertNull(result.failure());
+        assertEquals(YoutubePlayerClient.WEB_SAFARI, result.client());
+        assertTrue(youtube.studioPageRequests.isEmpty());
+        final List<VideoStream> videos = YoutubeSafariHls.getVideoStreams(
+                result.playerResponse().getObject("streamingData"));
+        assertEquals(1, videos.size());
+        assertEquals("720p", videos.get(0).getResolution());
+        assertFalse(videos.get(0).isVideoOnly());
+        assertEquals("https://manifest.googlevideo.com/master/720.m3u8",
+                videos.get(0).getContent());
+        assertTrue(YoutubeSafariHls.isStream(videos.get(0)));
+        final Sent sent = youtube.accountPlayerRequests().get(0);
+        assertEquals("WEB", sent.clientName());
+        assertEquals(List.of("1"), sent.headers().get("X-YouTube-Client-Name"));
+        assertEquals(List.of(ClientsConstants.WEB_SAFARI_USER_AGENT),
+                sent.headers().get("User-Agent"));
+        assertNotNull(sent.headers().get("Authorization"));
+        assertEquals("page-visitor", sent.body().getObject("context").getObject("client")
+                .getString("visitorData"));
+        assertFalse(youtube.hlsRequests.get(0).headers().containsKey("Cookie"));
+        assertFalse(youtube.hlsRequests.get(0).headers().containsKey("Authorization"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {403, 404, 500})
+    void refusedSafariManifestFallsBackToStudio(final int status) throws Exception {
+        enableSafari();
+        youtube.hlsStatus = status;
+        assertEquals(YoutubePlayerClient.WEB_CREATOR, fetch().client());
+        assertEquals(2, youtube.accountPlayerRequests().size());
+    }
+
+    @Test
+    void missingSafariHlsFallsBackToStudio() throws Exception {
+        enableSafari();
+        youtube.playerAnswers.put("WEB", playable(FORMATS_WITH_CHALLENGES));
+        assertEquals(YoutubePlayerClient.WEB_CREATOR, fetch().client());
+        assertTrue(youtube.hlsRequests.isEmpty());
+    }
+
+    @Test
+    void safariAgeRefusalStillReachesStudio() throws Exception {
+        enableSafari();
+        youtube.playerAnswers.put("WEB", AGE_GATE);
+        assertEquals(YoutubePlayerClient.WEB_CREATOR, fetch().client());
+    }
+
+    @Test
+    void safariPlaybackFailureSkipsSafariOnlyForThatVideo() throws Exception {
+        enableSafari();
+        assertTrue(YoutubeSafariHls.reportPlaybackFailure(VIDEO_ID));
+        assertFalse(YoutubeSafariHls.reportPlaybackFailure(VIDEO_ID));
+        assertFalse(YoutubeSafariHls.hasPlaybackFailure("other-video"));
+        assertEquals(YoutubePlayerClient.WEB_CREATOR, fetch().client());
+        assertEquals(1, youtube.accountPlayerRequests().size());
+        ServiceList.YouTube.onAccountChanged();
+        assertFalse(YoutubeSafariHls.hasPlaybackFailure(VIDEO_ID));
+    }
+
+    @Test
+    void relativeHlsDoesNotDecodeAnInheritedNValueTwice() throws Exception {
+        final JsonObject data = prepareHls(
+                "https://manifest.googlevideo.com/n/challenge/master/index.m3u8");
+        assertEquals("https://manifest.googlevideo.com/n/solved-challenge/master/720.m3u8",
+                YoutubeSafariHls.getVideoStreams(data).get(0).getContent());
+        assertEquals(1, solverRuns.get());
+    }
+
+    @Test
+    void separateHlsQueryChallengesAreDecoded() throws Exception {
+        youtube.hlsBody = youtube.hlsBody.replace("720.m3u8", "720.m3u8?n=variant");
+        final JsonObject data = prepareHls(
+                "https://manifest.googlevideo.com/master/index.m3u8?n=master");
+        assertEquals("https://manifest.googlevideo.com/master/720.m3u8?n=solved-variant",
+                YoutubeSafariHls.getVideoStreams(data).get(0).getContent());
+        assertEquals(2, solverRuns.get());
+    }
+
+    @Test
+    void invalidRenditionDoesNotHideOtherQualities() throws Exception {
+        youtube.hlsBody = youtube.hlsBody + youtube.hlsBody.substring(8)
+                .replace("1280x720", "badxheight").replace("720.m3u8", "bad.m3u8");
+        assertEquals(1, YoutubeSafariHls.getVideoStreams(prepareHls(
+                "https://manifest.googlevideo.com/master/index.m3u8")).size());
+    }
+
+    @Test
+    void externallySeparatedAudioIsNotOfferedAsCombinedVideo() {
+        youtube.hlsBody = youtube.hlsBody.replace("#EXTM3U\n", "#EXTM3U\n"
+                + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",URI=\"audio.m3u8\"\n")
+                .replace("BANDWIDTH=1200000,", "BANDWIDTH=1200000,AUDIO=\"audio\",");
+        assertThrows(ParsingException.class, () -> prepareHls(
+                "https://manifest.googlevideo.com/master/index.m3u8"));
+    }
+
+    @Test
+    void protectedMasterIsNotOffered() {
+        youtube.hlsBody = youtube.hlsBody.replace("#EXTM3U\n", "#EXTM3U\n"
+                + "#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"key\"\n");
+        assertThrows(ParsingException.class, () -> prepareHls(
+                "https://manifest.googlevideo.com/master/index.m3u8"));
+    }
+
+    @Test
+    void frameRateIsKeptInTheQualityLabel() throws Exception {
+        youtube.hlsBody = youtube.hlsBody.replace("BANDWIDTH=", "FRAME-RATE=59.94,BANDWIDTH=");
+        assertEquals("720p60", YoutubeSafariHls.getVideoStreams(prepareHls(
+                "https://manifest.googlevideo.com/master/index.m3u8"))
+                .get(0).getResolution());
     }
 
     // Switching it off
@@ -648,7 +958,8 @@ class YoutubeAccountChainTest {
     @Test
     void remoteConfigVersionIsUsedWhenThePageOfTheClientGivesNone() throws Exception {
         YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":{\"clients\":"
-                + "{\"WEB_CREATOR\":{\"clientVersion\":\"1.20270101.00.00\"}}}}");
+                + "{\"WEB_CREATOR\":{\"clientVersion\":\"1.20270101.00.00\"}},"
+                + "\"accountChain\":[\"WEB_CREATOR\"]}}");
         youtube.studioPage = "<html>no configuration</html>";
         youtube.playerAnswers.put("WEB_CREATOR", playable(FORMATS_WITH_CHALLENGES));
 
@@ -673,8 +984,10 @@ class YoutubeAccountChainTest {
         for (final YoutubePlayerClient client : YoutubePlayerClient.DEFAULT_CHAIN) {
             assertFalse(client.requiresAccount(), client.name());
         }
-        assertEquals(List.of(YoutubePlayerClient.WEB_CREATOR),
+        assertEquals(List.of(YoutubePlayerClient.WEB_SAFARI, YoutubePlayerClient.WEB_CREATOR),
                 YoutubePlayerClient.DEFAULT_ACCOUNT_CHAIN);
+        assertTrue(YoutubePlayerClient.WEB_SAFARI.requiresAccount());
+        assertTrue(YoutubePlayerClient.WEB_SAFARI.requiresJavaScript());
         assertTrue(YoutubePlayerClient.WEB_CREATOR.requiresAccount());
         assertTrue(YoutubePlayerClient.WEB_CREATOR.requiresJavaScript());
     }

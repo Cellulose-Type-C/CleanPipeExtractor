@@ -188,7 +188,7 @@ public class YoutubeCommentsInfoItemExtractor implements CommentsInfoItemExtract
             final JsonObject contentText = JsonUtils.getObject(commentRenderer, "contentText");
             if (contentText.isEmpty()) {
                 // completely empty comments as described in
-                // https://github.com/TeamNewPipe/CleanPipeExtractor/issues/380#issuecomment-668808584
+                // https://github.com/TeamNewPipe/NewPipeExtractor/issues/380#issuecomment-668808584
                 return Description.EMPTY_DESCRIPTION;
             }
             final String commentText = getTextFromObject(contentText, true);

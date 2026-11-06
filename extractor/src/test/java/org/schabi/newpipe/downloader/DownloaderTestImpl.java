@@ -31,9 +31,6 @@ public final class DownloaderTestImpl extends Downloader {
     private DownloaderTestImpl(final OkHttpClient.Builder builder) {
         this.clientWrapper = new RateLimitedClientWrapper(builder
                 .readTimeout(30, TimeUnit.SECONDS)
-                // Required for certain services
-                // For example Bandcamp otherwise fails on Windows with Java 17+
-                // as their Fastly-CDN returns 403
                 .connectionSpecs(List.of(ConnectionSpec.RESTRICTED_TLS))
                 .build());
     }

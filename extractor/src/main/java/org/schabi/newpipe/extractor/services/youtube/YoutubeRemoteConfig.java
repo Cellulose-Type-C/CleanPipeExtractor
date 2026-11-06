@@ -41,7 +41,7 @@ import java.util.regex.Pattern;
  *   "revision": 7,
  *   "player": {
  *     "chain": ["VISIONOS", "IOS", "ANDROID_VR", "ANDROID"],
- *     "accountChain": ["WEB_CREATOR"],
+ *     "accountChain": ["WEB_SAFARI", "WEB_CREATOR"],
  *     "clients": {
  *       "IOS": {
  *         "clientVersion": "20.10.4",
@@ -232,7 +232,8 @@ public final class YoutubeRemoteConfig {
                 throw new ParsingException("player." + key + " has an entry which is not a name");
             }
             for (final YoutubePlayerClient client : YoutubePlayerClient.values()) {
-                if (client.getClientName().equals(name) && client.requiresAccount() == account
+                if ((client.name().equals(name) || client.getClientName().equals(name))
+                        && client.requiresAccount() == account
                         && !chain.contains(client)) {
                     chain.add(client);
                 }
@@ -256,12 +257,16 @@ public final class YoutubeRemoteConfig {
         }
 
         for (final YoutubePlayerClient client : YoutubePlayerClient.values()) {
-            final String path = "player.clients." + client.getClientName();
-            final JsonObject values = readObject(clients, client.getClientName(),
+            final JsonObject byClientName = readObject(clients, client.getClientName(),
                     "player.clients");
+            final JsonObject byEnumName = readObject(clients, client.name(),
+                    "player.clients");
+            final JsonObject values = byEnumName != null ? byEnumName : byClientName;
             if (values == null) {
                 continue;
             }
+            final String path = "player.clients." + (byEnumName != null ? client.name()
+                    : client.getClientName());
             overrides.put(client, new YoutubeClientProfile.Override(
                     readString(values, "clientVersion", path, VERSION),
                     readString(values, "deviceModel", path, DEVICE_MODEL),

@@ -41,6 +41,47 @@ final class YoutubeJavaScriptExtractor {
     }
 
     /**
+     * The JavaScript base player file, and the address it was fetched from, so that a caller can
+     * later tell whether the file it keeps is still the one YouTube serves without downloading it
+     * again: a player file does not change while its address stays the same.
+     */
+    static final class PlayerFile {
+        private final String url;
+        private final String code;
+
+        PlayerFile(@Nonnull final String url, @Nonnull final String code) {
+            this.url = url;
+            this.code = code;
+        }
+
+        @Nonnull
+        String url() {
+            return url;
+        }
+
+        @Nonnull
+        String code() {
+            return code;
+        }
+    }
+
+    /**
+     * Extracts the JavaScript base player file together with the address it was fetched from.
+     *
+     * @param videoId the video ID used to get the JavaScript base player file (an empty one can be
+     *                passed, even it is not recommend in order to spoof better official YouTube
+     *                clients)
+     * @return the JavaScript base player file and its address
+     * @throws ParsingException if the extraction of the file failed
+     */
+    @Nonnull
+    static PlayerFile extractJavaScriptPlayer(@Nonnull final String videoId)
+            throws ParsingException {
+        final String playerJsUrl = YoutubeJavaScriptExtractor.extractJavaScriptPlayerUrl(videoId);
+        return new PlayerFile(playerJsUrl, downloadJavaScriptCode(playerJsUrl));
+    }
+
+    /**
      * Extracts the JavaScript base player file.
      *
      * @param videoId the video ID used to get the JavaScript base player file (an empty one can be
@@ -52,29 +93,7 @@ final class YoutubeJavaScriptExtractor {
     @Nonnull
     static String extractJavaScriptPlayerCode(@Nonnull final String videoId)
             throws ParsingException {
-        String url;
-        try {
-            url = YoutubeJavaScriptExtractor.extractJavaScriptUrlWithIframeResource();
-            final String playerJsUrl = YoutubeJavaScriptExtractor.cleanJavaScriptUrl(url);
-
-            // Assert that the URL we extracted and built is valid
-            new URL(playerJsUrl);
-
-            return YoutubeJavaScriptExtractor.downloadJavaScriptCode(playerJsUrl);
-        } catch (final Exception e) {
-            url = YoutubeJavaScriptExtractor.extractJavaScriptUrlWithEmbedWatchPage(videoId);
-            final String playerJsUrl = YoutubeJavaScriptExtractor.cleanJavaScriptUrl(url);
-
-            try {
-                // Assert that the URL we extracted and built is valid
-                new URL(playerJsUrl);
-            } catch (final MalformedURLException exception) {
-                throw new ParsingException(
-                        "The extracted and built JavaScript URL is invalid", exception);
-            }
-
-            return YoutubeJavaScriptExtractor.downloadJavaScriptCode(playerJsUrl);
-        }
+        return extractJavaScriptPlayer(videoId).code();
     }
 
     /**

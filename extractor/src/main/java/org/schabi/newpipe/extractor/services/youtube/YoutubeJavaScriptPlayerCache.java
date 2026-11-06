@@ -16,11 +16,13 @@ import java.util.function.LongSupplier;
  * to keeping all of this forever, which is what a plain static cache does:
  * </p>
  * <ul>
- *     <li>the player is fetched again once it is older than a time to live, as YouTube publishes
- *     new ones regularly and the data extracted from an old one eventually stops being accepted.
- *     If the new one cannot be fetched the old one keeps being used and a new attempt is made
- *     later. If the new one is the same as the old one, nothing which was extracted from it is
- *     lost;</li>
+ *     <li>the player is looked for again once it is older than a time to live, as YouTube
+ *     publishes new ones regularly and the data extracted from an old one eventually stops being
+ *     accepted. Looking for a newer one fetches only the address of the player YouTube currently
+ *     serves, which is small: when it is still the address of the player in use, the file cannot
+ *     have changed and nothing which was extracted from it is lost, and the player itself is
+ *     downloaded only when YouTube serves a different one. If the address or the new player
+ *     cannot be fetched the old one keeps being used and a new attempt is made later;</li>
  *     <li>what is extracted from a player belongs to it and is dropped with it;</li>
  *     <li>a failed extraction is remembered for a limited time only. This avoids running the
  *     failing extraction again for each request, but does not disable the feature until the
@@ -31,12 +33,23 @@ import java.util.function.LongSupplier;
 final class YoutubeJavaScriptPlayerCache {
 
     /**
-     * Fetches the base JavaScript player.
+     * Fetches the base JavaScript player, together with the address it was fetched from.
      */
     @FunctionalInterface
     interface CodeFetcher {
         @Nonnull
-        String fetch(@Nonnull String videoId) throws ParsingException;
+        YoutubeJavaScriptExtractor.PlayerFile fetch(@Nonnull String videoId)
+                throws ParsingException;
+    }
+
+    /**
+     * Fetches only the address of the base JavaScript player YouTube currently serves, without
+     * downloading the player itself.
+     */
+    @FunctionalInterface
+    interface UrlFetcher {
+        @Nonnull
+        String fetchUrl(@Nonnull String videoId) throws ParsingException;
     }
 
     /**
@@ -104,20 +117,25 @@ final class YoutubeJavaScriptPlayerCache {
      * One version of the base JavaScript player, and everything extracted from it.
      */
     private static final class Player {
+        /** The address the code was fetched from. A player file does not change while it is up. */
+        private final String url;
         private final String code;
-        /** The time from which a newer player should be fetched. Guarded by the cache's lock. */
+        /** The time from which a newer player should be looked for. Guarded by the cache's lock. */
         private long refreshAtNanos;
 
         private final Extracted<Integer> signatureTimestamp =
                 new Extracted<>("Could not get signature timestamp");
 
-        private Player(@Nonnull final String code, final long refreshAtNanos) {
+        private Player(@Nonnull final String url, @Nonnull final String code,
+                       final long refreshAtNanos) {
+            this.url = url;
             this.code = code;
             this.refreshAtNanos = refreshAtNanos;
         }
     }
 
     private final CodeFetcher fetcher;
+    private final UrlFetcher urlFetcher;
     private final Processor processor;
     private final long timeToLiveNanos;
     private final long refreshRetryDelayNanos;
@@ -129,7 +147,8 @@ final class YoutubeJavaScriptPlayerCache {
     private Player player;
 
     /**
-     * @param fetcher            gets the base JavaScript player
+     * @param fetcher            gets the base JavaScript player, together with its address
+     * @param urlFetcher         gets only the address of the base JavaScript player
      * @param processor          extracts the data from the player
      * @param timeToLive         how long a player is used before a newer one is looked for
      * @param refreshRetryDelay  how long to wait before looking again for a newer player after a
@@ -138,12 +157,14 @@ final class YoutubeJavaScriptPlayerCache {
      * @param nanoClock          the source of the time, in nanoseconds
      */
     YoutubeJavaScriptPlayerCache(@Nonnull final CodeFetcher fetcher,
+                                 @Nonnull final UrlFetcher urlFetcher,
                                  @Nonnull final Processor processor,
                                  @Nonnull final Duration timeToLive,
                                  @Nonnull final Duration refreshRetryDelay,
                                  @Nonnull final Duration failureTimeToLive,
                                  @Nonnull final LongSupplier nanoClock) {
         this.fetcher = Objects.requireNonNull(fetcher);
+        this.urlFetcher = Objects.requireNonNull(urlFetcher);
         this.processor = Objects.requireNonNull(processor);
         this.timeToLiveNanos = timeToLive.toNanos();
         this.refreshRetryDelayNanos = refreshRetryDelay.toNanos();
@@ -184,7 +205,8 @@ final class YoutubeJavaScriptPlayerCache {
 
             if (player == null) {
                 // A failure is thrown, and a later call tries again
-                player = new Player(fetcher.fetch(videoId), now + timeToLiveNanos);
+                final YoutubeJavaScriptExtractor.PlayerFile fetched = fetcher.fetch(videoId);
+                player = new Player(fetched.url(), fetched.code(), now + timeToLiveNanos);
                 return player;
             }
 
@@ -193,21 +215,34 @@ final class YoutubeJavaScriptPlayerCache {
                 return player;
             }
 
-            final String newCode;
+            // Looking for a newer player needs its address only: a player file does not change
+            // while its address stays the same, so the file itself is downloaded only when
+            // YouTube serves a different one than the player in use.
+            final String url;
             try {
-                newCode = fetcher.fetch(videoId);
+                url = urlFetcher.fetchUrl(videoId);
             } catch (final ParsingException e) {
                 // The old player is better than nothing, so keep it and try again later
                 player.refreshAtNanos = now + refreshRetryDelayNanos;
                 return player;
             }
 
-            if (newCode.equals(player.code)) {
+            if (url.equals(player.url)) {
                 // Nothing changed, so what was extracted is still valid
                 player.refreshAtNanos = now + timeToLiveNanos;
-            } else {
-                player = new Player(newCode, now + timeToLiveNanos);
+                return player;
             }
+
+            final YoutubeJavaScriptExtractor.PlayerFile fetched;
+            try {
+                fetched = fetcher.fetch(videoId);
+            } catch (final ParsingException e) {
+                // The old player is better than nothing, so keep it and try again later
+                player.refreshAtNanos = now + refreshRetryDelayNanos;
+                return player;
+            }
+
+            player = new Player(fetched.url(), fetched.code(), now + timeToLiveNanos);
             return player;
         }
     }

@@ -139,7 +139,7 @@ publishing {
         val mavenArtifactId = "extractor"
         fun MavenPublication.setupPOM() = pom {
             name = "CleanPipe Extractor"
-            description = "A library for extracting data from streaming websites, used in NewPipe"
+            description = "A library for extracting data from YouTube, used in CleanPipe"
             url = "https://github.com/TeamNewPipe/CleanPipeExtractor"
 
             licenses {
