@@ -32,6 +32,8 @@ import org.schabi.newpipe.extractor.StreamingService;
 import org.schabi.newpipe.extractor.downloader.Response;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
+import org.schabi.newpipe.extractor.localization.Localization;
+import org.schabi.newpipe.extractor.services.youtube.YoutubeService;
 import org.schabi.newpipe.extractor.suggestion.SuggestionExtractor;
 import org.schabi.newpipe.extractor.utils.Utils;
 
@@ -50,10 +52,22 @@ public class YoutubeSuggestionExtractor extends SuggestionExtractor {
 
     @Override
     public List<String> suggestionList(final String query) throws IOException, ExtractionException {
+        final String countryCode = getExtractorContentCountry().getCountryCode();
+        final Localization requestLocalization;
+        final String hlParam;
+        if (YoutubeService.isMatchLanguageToCountry()) {
+            final String lang = YoutubeService.getCountryLanguageCode(countryCode);
+            hlParam = "&hl=" + Utils.encodeUrlUtf8(lang);
+            requestLocalization = new Localization(lang, countryCode);
+        } else {
+            hlParam = "";
+            requestLocalization = getExtractorLocalization();
+        }
         final String url = "https://suggestqueries-clients6.youtube.com/complete/search"
                 + "?client=" + "youtube"
                 + "&ds=" + "yt"
-                + "&gl=" + Utils.encodeUrlUtf8(getExtractorContentCountry().getCountryCode())
+                + "&gl=" + Utils.encodeUrlUtf8(countryCode)
+                + hlParam
                 + "&q=" + Utils.encodeUrlUtf8(query)
                 + "&xhr=t";
 
@@ -62,7 +76,7 @@ public class YoutubeSuggestionExtractor extends SuggestionExtractor {
         headers.put("Referer", Collections.singletonList("https://www.youtube.com"));
 
         final Response response = NewPipe.getDownloader()
-                .get(url, headers, getExtractorLocalization());
+                .get(url, headers, requestLocalization);
 
         final String contentTypeHeader = response.getHeader("Content-Type");
         if (isNullOrEmpty(contentTypeHeader) || !contentTypeHeader.contains("application/json")) {

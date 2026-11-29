@@ -64,6 +64,14 @@ public final class YoutubeStreamHelper {
     private static final String DASH_MANIFEST_URL = "dashManifestUrl";
 
     /**
+     * How long the client chain may keep trying before the best failure known so far is
+     * returned: every client can cost up to three requests with their timeouts, so without a
+     * budget a connection that stalls (common after a network or VPN change) keeps the user on
+     * a spinner for minutes.
+     */
+    private static final long CLIENT_CHAIN_BUDGET_MS = 45_000;
+
+    /**
      * The playability statuses for which a refusal which says nothing specific may come from the
      * client rather than from the video. Others, such as an upcoming live stream, are about the
      * video.
@@ -495,7 +503,8 @@ public final class YoutubeStreamHelper {
             removeFormatsWithoutAnAddress(response.getObject(STREAMING_DATA));
             if (client.hasOnlyMuxedFormats()) {
                 response.getObject(STREAMING_DATA).remove(ADAPTIVE_FORMATS);
-                if (response.getObject(STREAMING_DATA).getArray(FORMATS).isEmpty()) {
+                final JsonArray muxed = response.getObject(STREAMING_DATA).getArray(FORMATS);
+                if (muxed == null || muxed.isEmpty()) {
                     YoutubeDiagnostics.log(() -> client.getClientName()
                             + ": none of its streams can be played without a proof of origin");
                     continue;
@@ -545,15 +554,17 @@ public final class YoutubeStreamHelper {
 
         final JsonObject config = YoutubeAccountSession.fetchClientConfig(
                 client.getConfigPageUrl(), userAgent, localization);
-        final JsonObject context = config.getObject("INNERTUBE_CONTEXT");
-        if (!context.getObject("client").has("clientName")) {
-            final JsonObject clientContext = new JsonObject();
+        JsonObject context = config.getObject("INNERTUBE_CONTEXT");
+        if (context == null) {
+            context = new JsonObject();
+        }
+        JsonObject clientContext = context.getObject("client");
+        if (clientContext == null || !clientContext.has("clientName")) {
+            clientContext = new JsonObject();
             clientContext.put("clientName", info.clientInfo.clientName);
             clientContext.put("clientVersion", info.clientInfo.clientVersion);
-            context.clear();
             context.put("client", clientContext);
         }
-        final JsonObject clientContext = context.getObject("client");
         // The browser is the one which the streams are requested with, whatever the page says
         clientContext.put("userAgent", userAgent);
         if (client == YoutubePlayerClient.WEB_SAFARI) {
@@ -597,11 +608,14 @@ public final class YoutubeStreamHelper {
         }
 
         final Object clientId = config.get("INNERTUBE_CONTEXT_CLIENT_NAME");
+        final String clientNameHeader = clientId != null && !String.valueOf(clientId).isEmpty()
+                ? String.valueOf(clientId) : info.clientInfo.clientId;
+        final String clientVersion = clientContext.getString("clientVersion");
+        final String clientVersionHeader = !isNullOrEmpty(clientVersion)
+                ? clientVersion : info.clientInfo.clientVersion;
         final Map<String, List<String>> headers = new HashMap<>();
-        headers.put("X-YouTube-Client-Name", List.of(clientId != null
-                ? String.valueOf(clientId) : info.clientInfo.clientId));
-        headers.put("X-YouTube-Client-Version", List.of(clientContext.getString("clientVersion",
-                info.clientInfo.clientVersion)));
+        headers.put("X-YouTube-Client-Name", List.of(clientNameHeader));
+        headers.put("X-YouTube-Client-Version", List.of(clientVersionHeader));
         headers.put("X-Goog-Visitor-Id", List.of(session.visitorData()));
         headers.put("User-Agent", List.of(userAgent));
         headers.put("Cookie", List.of(generateConsentCookie()));
@@ -632,12 +646,15 @@ public final class YoutubeStreamHelper {
             return null;
         }
         boolean contentBound = false;
-        for (final Object value : config.getObject("WEB_PLAYER_CONTEXT_CONFIGS").values()) {
-            if (value instanceof JsonObject) {
-                final String flags = ((JsonObject) value)
-                        .getString("serializedExperimentFlags", "");
-                contentBound |= "true".equals(Parser.compatParseMap(flags)
-                        .get("html5_generate_content_po_token"));
+        final JsonObject configs = config.getObject("WEB_PLAYER_CONTEXT_CONFIGS");
+        if (configs != null) {
+            for (final Object value : configs.values()) {
+                if (value instanceof JsonObject) {
+                    final String flags = ((JsonObject) value)
+                            .getString("serializedExperimentFlags", "");
+                    contentBound |= "true".equals(Parser.compatParseMap(flags)
+                            .get("html5_generate_content_po_token"));
+                }
             }
         }
         final String identifier = contentBound ? videoId : session.userSessionId();
@@ -674,10 +691,12 @@ public final class YoutubeStreamHelper {
     private static void removeFormatsWithoutAnAddress(@Nonnull final JsonObject streamingData) {
         for (final String key : new String[]{FORMATS, ADAPTIVE_FORMATS}) {
             final JsonArray formats = streamingData.getArray(key);
-            formats.removeIf(format -> !(format instanceof JsonObject)
-                    || !(((JsonObject) format).has("url")
-                    || ((JsonObject) format).has("signatureCipher")
-                    || ((JsonObject) format).has("cipher")));
+            if (formats != null) {
+                formats.removeIf(format -> !(format instanceof JsonObject)
+                        || !(((JsonObject) format).has("url")
+                        || ((JsonObject) format).has("signatureCipher")
+                        || ((JsonObject) format).has("cipher")));
+            }
         }
     }
 
@@ -687,9 +706,12 @@ public final class YoutubeStreamHelper {
      */
     @Nonnull
     private static String describe(@Nonnull final YoutubeAccountSession session) {
-        final JsonObject playability = session.playerResponse().getObject(PLAYABILITY_STATUS);
-        return "The page of the video says " + playability.getString("status", "nothing")
-                + (playability.has("reason") ? " (" + playability.getString("reason") + ")" : "")
+        final JsonObject playability = session.playerResponse() != null
+                ? session.playerResponse().getObject(PLAYABILITY_STATUS) : null;
+        return "The page of the video says "
+                + (playability != null ? playability.getString("status", "nothing") : "nothing")
+                + (playability != null && playability.has("reason")
+                ? " (" + playability.getString("reason") + ")" : "")
                 + " to the account; signed in: " + session.loggedIn()
                 + ", session of the user: " + (session.userSessionId() != null)
                 + ", brand account: " + (session.delegatedSessionId() != null)
@@ -706,8 +728,15 @@ public final class YoutubeStreamHelper {
             throws IOException, ExtractionException {
         PlayerResult firstResult = null;
         final List<YoutubePlayerClient> failedClients = new ArrayList<>();
+        final long deadline = System.currentTimeMillis() + CLIENT_CHAIN_BUDGET_MS;
 
         for (final YoutubePlayerClient client : health.order(clients)) {
+            if (firstResult != null && System.currentTimeMillis() > deadline) {
+                YoutubeDiagnostics.log(() -> "Player request budget of " + CLIENT_CHAIN_BUDGET_MS
+                        + " ms spent, " + (clients.size() - failedClients.size())
+                        + " clients left untried");
+                break;
+            }
             // A nonce must be different for each client
             final String cpn = generateContentPlaybackNonce();
             final ClientResponse clientResponse = requestClientResponse(client, contentCountry,
@@ -756,6 +785,9 @@ public final class YoutubeStreamHelper {
                                        @Nonnull final JsonObject response,
                                        @Nonnull final String videoId) {
         final JsonObject playabilityStatus = response.getObject(PLAYABILITY_STATUS);
+        if (playabilityStatus == null) {
+            return clientLevelFailure(client, "player response has no playability status");
+        }
         try {
             checkPlayabilityStatus(playabilityStatus);
         } catch (final ParsingException e) {
@@ -767,13 +799,21 @@ public final class YoutubeStreamHelper {
             return new Failure(e, clientLevel);
         }
 
-        if (!videoId.equals(response.getObject(VIDEO_DETAILS).getString("videoId"))) {
+        final JsonObject videoDetails = response.getObject(VIDEO_DETAILS);
+        if (videoDetails == null || !videoId.equals(videoDetails.getString("videoId"))) {
             return clientLevelFailure(client, "player response is not valid");
         }
 
         final JsonObject streamingData = response.getObject(STREAMING_DATA);
-        if (streamingData.getArray(FORMATS).isEmpty()
-                && streamingData.getArray(ADAPTIVE_FORMATS).isEmpty()
+        if (streamingData == null) {
+            return clientLevelFailure(client, "player response has no streams");
+        }
+        final JsonArray formats = streamingData.getArray(FORMATS);
+        final JsonArray adaptiveFormats = streamingData.getArray(ADAPTIVE_FORMATS);
+        final boolean noFormats = formats == null || formats.isEmpty();
+        final boolean noAdaptiveFormats = adaptiveFormats == null || adaptiveFormats.isEmpty();
+        if (noFormats
+                && noAdaptiveFormats
                 && isNullOrEmpty(streamingData.getString(HLS_MANIFEST_URL))
                 && isNullOrEmpty(streamingData.getString(DASH_MANIFEST_URL))) {
             return clientLevelFailure(client, "player response has no streams");
@@ -787,7 +827,7 @@ public final class YoutubeStreamHelper {
             return clientLevelFailure(client, "player response has streams which have no URL");
         }
 
-        if (response.getObject(VIDEO_DETAILS).getBoolean("isLive", false)
+        if (videoDetails.getBoolean("isLive", false)
                 && isNullOrEmpty(streamingData.getString(HLS_MANIFEST_URL))) {
             // Without a manifest, the streams of a running live stream can't be played
             return clientLevelFailure(client, "player response of a live stream has no HLS "
@@ -806,23 +846,39 @@ public final class YoutubeStreamHelper {
                                    @Nullable final Failure failure) {
         final JsonObject playability = response.getObject(PLAYABILITY_STATUS);
         final JsonObject streamingData = response.getObject(STREAMING_DATA);
-        final JsonArray formats = streamingData.getArray(FORMATS);
-        final JsonArray adaptiveFormats = streamingData.getArray(ADAPTIVE_FORMATS);
+        final JsonArray formats = streamingData != null ? streamingData.getArray(FORMATS) : null;
+        final JsonArray adaptiveFormats = streamingData != null
+                ? streamingData.getArray(ADAPTIVE_FORMATS) : null;
         int withUrl = 0;
         int withCipher = 0;
         int withDrm = 0;
-        for (final JsonArray array : new JsonArray[]{formats, adaptiveFormats}) {
-            for (int i = 0; i < array.size(); i++) {
-                final JsonObject format = array.getObject(i);
-                withUrl += format.has("url") ? 1 : 0;
-                withCipher += format.has("signatureCipher") || format.has("cipher") ? 1 : 0;
-                withDrm += format.getArray("drmFamilies").isEmpty() ? 0 : 1;
+        if (formats != null || adaptiveFormats != null) {
+            for (final JsonArray array : new JsonArray[]{formats, adaptiveFormats}) {
+                if (array == null) {
+                    continue;
+                }
+                for (int i = 0; i < array.size(); i++) {
+                    final JsonObject format = array.getObject(i);
+                    if (format == null) {
+                        continue;
+                    }
+                    withUrl += format.has("url") ? 1 : 0;
+                    withCipher += format.has("signatureCipher") || format.has("cipher") ? 1 : 0;
+                    final JsonArray drmFamilies = format.getArray("drmFamilies");
+                    withDrm += (drmFamilies == null || drmFamilies.isEmpty()) ? 0 : 1;
+                }
             }
         }
-        return client.name() + ": " + playability.getString("status", "no status")
-                + (playability.has("reason") ? " (" + playability.getString("reason") + ")" : "")
+        final String status = playability != null
+                ? playability.getString("status", "no status") : "no status";
+        final String reason = playability != null && playability.has("reason")
+                ? " (" + playability.getString("reason") + ")" : "";
+        final int formatsCount = formats != null ? formats.size() : 0;
+        final int adaptiveCount = adaptiveFormats != null ? adaptiveFormats.size() : 0;
+        return client.name() + ": " + status
+                + reason
                 + " [logged_in=" + getLoggedIn(response) + "]"
-                + ", " + formats.size() + " formats and " + adaptiveFormats.size()
+                + ", " + formatsCount + " formats and " + adaptiveCount
                 + " adaptive ones (" + withUrl + " with a URL, " + withCipher
                 + " with a cipher, " + withDrm + " with DRM)"
                 + (failure == null ? ", usable"
@@ -836,10 +892,23 @@ public final class YoutubeStreamHelper {
      */
     @Nonnull
     private static String getLoggedIn(@Nonnull final JsonObject response) {
-        return response.getObject("responseContext").getArray("serviceTrackingParams")
+        final JsonObject responseContext = response.getObject("responseContext");
+        if (responseContext == null) {
+            return "?";
+        }
+        final JsonArray serviceTrackingParams =
+                responseContext.getArray("serviceTrackingParams");
+        if (serviceTrackingParams == null) {
+            return "?";
+        }
+        return serviceTrackingParams
                 .streamAsJsonObjects()
                 .filter(service -> "GFEEDBACK".equals(service.getString("service")))
-                .flatMap(service -> service.getArray("params").streamAsJsonObjects())
+                .flatMap(service -> {
+                    final JsonArray params = service.getArray("params");
+                    return params != null ? params.streamAsJsonObjects()
+                            : java.util.stream.Stream.empty();
+                })
                 .filter(param -> "logged_in".equals(param.getString("key")))
                 .map(param -> param.getString("value", "?"))
                 .findFirst()
@@ -849,8 +918,14 @@ public final class YoutubeStreamHelper {
     private static boolean hasFormatWithAnUrl(@Nonnull final JsonObject streamingData) {
         for (final String key : new String[]{FORMATS, ADAPTIVE_FORMATS}) {
             final JsonArray formats = streamingData.getArray(key);
+            if (formats == null) {
+                continue;
+            }
             for (int i = 0; i < formats.size(); i++) {
                 final JsonObject format = formats.getObject(i);
+                if (format == null) {
+                    continue;
+                }
                 if (format.has("url") || format.has("signatureCipher") || format.has("cipher")) {
                     return true;
                 }
@@ -1116,8 +1191,8 @@ public final class YoutubeStreamHelper {
                             "This age-restricted video cannot be watched anonymously");
                 }
 
-                if (playabilityStatus.getArray("messages")
-                        .stream()
+                final JsonArray messages = playabilityStatus.getArray("messages");
+                if (messages != null && messages.stream()
                         .filter(String.class::isInstance)
                         .map(String.class::cast)
                         .anyMatch(message -> !isNullOrEmpty(message)

@@ -512,4 +512,45 @@ public class YoutubeService extends StreamingService {
     public List<ContentCountry> getSupportedCountries() {
         return SUPPORTED_COUNTRIES;
     }
+
+    /**
+     * Controls whether compatible country metadata (timezone offset and localized search
+     * suggestions) should follow the active {@link ContentCountry}.
+     */
+    public static void setMatchLanguageToCountry(final boolean enabled) {
+        YoutubeCountryConfig.setMatchLanguageToCountry(enabled);
+    }
+
+    public static boolean isMatchLanguageToCountry() {
+        return YoutubeCountryConfig.isMatchLanguageToCountry();
+    }
+
+    /**
+     * Controls whether YouTube {@code search} requests omit signed-in account cookies so results
+     * reflect the chosen {@link ContentCountry} without personal account bias.
+     */
+    public static void setAnonymousCountrySearch(final boolean enabled) {
+        YoutubeCountryConfig.setAnonymousCountrySearch(enabled);
+    }
+
+    public static boolean isAnonymousCountrySearch() {
+        return YoutubeCountryConfig.isAnonymousCountrySearch();
+    }
+
+    @Nonnull
+    public static String getCountryLanguageCode(final String countryCode) {
+        return YoutubeCountryConfig.getLanguageCode(countryCode);
+    }
+
+    public static int getCountryUtcOffsetMinutes(final String countryCode) {
+        return YoutubeCountryConfig.getUtcOffsetMinutes(countryCode);
+    }
+
+    /**
+     * Drops cached {@code visitorData} tokens so subsequent requests re-negotiate with YouTube
+     * using the current country and localization settings.
+     */
+    public static void clearVisitorDataCache() {
+        YoutubeStreamHelper.clearVisitorDataCache();
+    }
 }

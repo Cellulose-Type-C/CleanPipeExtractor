@@ -12,6 +12,7 @@ val shouldSignCIRelease: Boolean
     get() = !ciSigningKey.isNullOrEmpty() && !ciSigningPassword.isNullOrEmpty()
 
 val lastCommitHash: String = providers.exec {
+    workingDir = rootDir
     commandLine("git", "rev-parse", "--short", "HEAD")
 }.standardOutput.asText.map { it.trim() }.get()
 

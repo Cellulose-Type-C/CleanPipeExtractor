@@ -33,6 +33,7 @@ import org.schabi.newpipe.extractor.localization.TimeAgoParser;
 import org.schabi.newpipe.extractor.search.SearchExtractor;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeDiagnostics;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeMetaInfoHelper;
+import org.schabi.newpipe.extractor.services.youtube.YoutubeService;
 import org.schabi.newpipe.extractor.utils.JsonUtils;
 
 import java.io.IOException;
@@ -97,7 +98,7 @@ public class YoutubeSearchExtractor extends SearchExtractor {
         final String params = getSearchParameter(searchType);
 
         final JsonBuilder<JsonObject> jsonBody = prepareDesktopJsonBuilder(localization,
-                getExtractorContentCountry(), true)
+                getExtractorContentCountry(), !YoutubeService.isAnonymousCountrySearch())
                 .value("query", query);
         if (!isNullOrEmpty(params)) {
             jsonBody.value("params", params);
@@ -238,7 +239,7 @@ public class YoutubeSearchExtractor extends SearchExtractor {
 
         // @formatter:off
         final byte[] json = JsonWriter.string(prepareDesktopJsonBuilder(localization,
-                getExtractorContentCountry(), true)
+                getExtractorContentCountry(), !YoutubeService.isAnonymousCountrySearch())
                 .value("continuation", page.getId())
                 .done())
                 .getBytes(StandardCharsets.UTF_8);

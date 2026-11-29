@@ -23,13 +23,19 @@ public final class YoutubePlaybackRecovery {
      */
     public static synchronized boolean reportFailure(@Nonnull final String videoId,
                                                       @Nonnull final String mediaUrl) {
-        if (hasFailure(videoId)) {
+        final YoutubePlayerClient client =
+                YoutubePlayerClient.ofStreamingUrl(mediaUrl).orElse(null);
+        final Failure existing = FAILURES.get(videoId);
+        if (existing != null && System.nanoTime() - existing.time() < TTL_NANOS
+                && existing.client() == client) {
             return false;
         }
-        FAILURES.put(videoId, new Failure(
-                YoutubePlayerClient.ofStreamingUrl(mediaUrl).orElse(null), System.nanoTime()));
+        FAILURES.put(videoId, new Failure(client, System.nanoTime()));
         while (FAILURES.size() > MAX_VIDEOS) {
             FAILURES.remove(FAILURES.keySet().iterator().next());
+        }
+        if (client == YoutubePlayerClient.WEB_SAFARI) {
+            YoutubeSafariHls.reportPlaybackFailure(videoId);
         }
         YoutubeDiagnostics.log(() -> "YouTube media rejected; fetching a fresh playback route");
         return true;
@@ -54,5 +60,6 @@ public final class YoutubePlaybackRecovery {
 
     public static synchronized void clearFailures() {
         FAILURES.clear();
+        YoutubeSafariHls.clearPlaybackFailures();
     }
 }

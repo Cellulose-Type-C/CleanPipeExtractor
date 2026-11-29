@@ -74,7 +74,9 @@ public final class YoutubeJavaScriptPlayerManager {
         @Override
         public YoutubeChallengeSolver.Player findCurrent(@Nonnull final String videoId)
                 throws ParsingException {
-            final String url = YoutubeJavaScriptExtractor.extractJavaScriptPlayerUrl(videoId);
+            // Reuse CACHE's single /iframe_api lookup so signatureTimestamp and n/sig challenges
+            // always use the exact same A/B player version.
+            final String url = CACHE.getPlayerUrl(videoId);
             try {
                 return new YoutubeChallengeSolver.Player(
                         Parser.matchGroup1(PLAYER_ID_PATTERN, url), url);
@@ -88,7 +90,7 @@ public final class YoutubeJavaScriptPlayerManager {
         @Override
         public String download(@Nonnull final YoutubeChallengeSolver.Player player)
                 throws ParsingException {
-            return YoutubeJavaScriptExtractor.downloadJavaScriptCode(player.url());
+            return CACHE.getPlayerCode("", player.url());
         }
     }
 
@@ -121,7 +123,12 @@ public final class YoutubeJavaScriptPlayerManager {
     @Nonnull
     public static Integer getSignatureTimestamp(@Nonnull final String videoId)
             throws ParsingException {
-        return CACHE.getSignatureTimestamp(videoId);
+        final Integer sts = CACHE.getSignatureTimestamp(videoId);
+        final String currentUrl = CACHE.getCurrentPlayerUrl();
+        if (currentUrl != null) {
+            SOLVER.ensurePlayerUrl(currentUrl);
+        }
+        return sts;
     }
 
     /**
@@ -257,8 +264,14 @@ public final class YoutubeJavaScriptPlayerManager {
 
         for (final String key : new String[]{"formats", "adaptiveFormats"}) {
             final JsonArray formats = streamingData.getArray(key);
+            if (formats == null) {
+                continue;
+            }
             for (int i = 0; i < formats.size(); i++) {
                 final JsonObject format = formats.getObject(i);
+                if (format == null) {
+                    continue;
+                }
                 String url = format.getString("url");
                 if (url == null) {
                     final String cipher = format.getString("signatureCipher",

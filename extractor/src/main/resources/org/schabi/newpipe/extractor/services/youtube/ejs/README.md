@@ -1,7 +1,9 @@
 # Challenge solver scripts
 
 `lib.min.js` and `core.min.js` are the challenge solver of the [yt-dlp/ejs](https://github.com/yt-dlp/ejs)
-project, version 0.8.0 (the `yt_dlp_ejs` package), copied unchanged. They find, in the syntax
+project, version 0.8.0 (the `yt_dlp_ejs` package), with `core.min.js` additionally preserving top-level
+two-argument inheritance calls (e.g. `g.z(Sub, Base)`) needed by newer YouTube players such as `b485e332`.
+They find, in the syntax
 tree of the JavaScript player of YouTube, the functions which scramble the `signatureCipher` and the
 `n` parameter of streaming URLs, and run them.
 

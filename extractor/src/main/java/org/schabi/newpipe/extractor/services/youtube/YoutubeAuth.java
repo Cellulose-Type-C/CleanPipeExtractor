@@ -76,6 +76,9 @@ final class YoutubeAuth {
      * @return whether a request to it is made as the signed in user
      */
     static boolean sendsAccountTo(@Nonnull final String endpoint) {
+        if ("search".equals(endpoint) && YoutubeCountryConfig.isAnonymousCountrySearch()) {
+            return false;
+        }
         return ENDPOINTS_OF_THE_ACCOUNT.contains(endpoint);
     }
 
@@ -365,9 +368,12 @@ final class YoutubeAuth {
             return;
         }
 
-        final JsonObject webContext = response.getObject("responseContext")
-                .getObject("mainAppWebResponseContext");
-        if (!webContext.getBoolean("loggedOut", false)) {
+        final JsonObject responseContext = response.getObject("responseContext");
+        if (responseContext == null) {
+            return;
+        }
+        final JsonObject webContext = responseContext.getObject("mainAppWebResponseContext");
+        if (webContext == null || !webContext.getBoolean("loggedOut", false)) {
             return;
         }
 

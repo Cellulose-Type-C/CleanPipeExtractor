@@ -3,6 +3,7 @@ package org.schabi.newpipe.extractor.services.youtube;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.function.LongSupplier;
@@ -143,6 +144,12 @@ final class YoutubeJavaScriptPlayerCache {
     private final LongSupplier nanoClock;
 
     private final Object lock = new Object();
+    /**
+     * Serializes refreshes, so concurrent loads do not each download the player at the same
+     * time. The network requests of a refresh run outside {@link #lock}, under this mutex
+     * instead, and only the resulting state is committed under {@link #lock}.
+     */
+    private final Object refreshMutex = new Object();
     /** Guarded by {@link #lock}. */
     private Player player;
 
@@ -185,6 +192,33 @@ final class YoutubeJavaScriptPlayerCache {
         }, failureTimeToLiveNanos, nanoClock);
     }
 
+    @Nonnull
+    String getPlayerUrl(@Nonnull final String videoId) throws ParsingException {
+        return getPlayer(videoId).url;
+    }
+
+    @Nonnull
+    String getPlayerCode(@Nonnull final String videoId,
+                         @Nonnull final String expectedUrl) throws ParsingException {
+        synchronized (lock) {
+            if (player != null && expectedUrl.equals(player.url)) {
+                return player.code;
+            }
+        }
+        final Player fetched = getPlayer(videoId);
+        if (expectedUrl.equals(fetched.url)) {
+            return fetched.code;
+        }
+        return YoutubeJavaScriptExtractor.downloadJavaScriptCode(expectedUrl);
+    }
+
+    @Nullable
+    String getCurrentPlayerUrl() {
+        synchronized (lock) {
+            return player != null ? player.url : null;
+        }
+    }
+
     /**
      * Drops the player and everything extracted from it, including remembered failures.
      */
@@ -197,22 +231,43 @@ final class YoutubeJavaScriptPlayerCache {
     /**
      * Gets the player to use, fetching it if there is none and looking for a newer one if it is
      * too old.
+     *
+     * <p>
+     * The network requests of a refresh run outside the state lock: callers which only want the
+     * player are otherwise serialized behind a thread downloading a ~1-2 MB file, which turns
+     * two concurrent loads into one plus the other. A single refresh mutex keeps the requests
+     * from running twice at the same time; whoever waits for it reuses the result of the winner.
+     * </p>
      */
     @Nonnull
     private Player getPlayer(@Nonnull final String videoId) throws ParsingException {
-        synchronized (lock) {
-            final long now = nanoClock.getAsLong();
+        final Player fresh = currentIfFresh();
+        if (fresh != null) {
+            return fresh;
+        }
 
-            if (player == null) {
-                // A failure is thrown, and a later call tries again
-                final YoutubeJavaScriptExtractor.PlayerFile fetched = fetcher.fetch(videoId);
-                player = new Player(fetched.url(), fetched.code(), now + timeToLiveNanos);
-                return player;
+        synchronized (refreshMutex) {
+            // Another thread may have refreshed while this one waited for the mutex
+            final Player refreshed = currentIfFresh();
+            if (refreshed != null) {
+                return refreshed;
             }
 
-            // The subtraction keeps working if the clock wraps around, unlike a comparison
-            if (player.refreshAtNanos - now > 0) {
-                return player;
+            final boolean hasPlayer;
+            final String currentUrl;
+            synchronized (lock) {
+                hasPlayer = player != null;
+                currentUrl = player == null ? null : player.url;
+            }
+
+            if (!hasPlayer) {
+                // A failure is thrown, and a later call tries again
+                final YoutubeJavaScriptExtractor.PlayerFile fetched = fetcher.fetch(videoId);
+                synchronized (lock) {
+                    player = new Player(fetched.url(), fetched.code(),
+                            nanoClock.getAsLong() + timeToLiveNanos);
+                    return player;
+                }
             }
 
             // Looking for a newer player needs its address only: a player file does not change
@@ -223,14 +278,14 @@ final class YoutubeJavaScriptPlayerCache {
                 url = urlFetcher.fetchUrl(videoId);
             } catch (final ParsingException e) {
                 // The old player is better than nothing, so keep it and try again later
-                player.refreshAtNanos = now + refreshRetryDelayNanos;
-                return player;
+                postponeRefreshOf(currentUrl, refreshRetryDelayNanos);
+                return current();
             }
 
-            if (url.equals(player.url)) {
+            if (url.equals(currentUrl)) {
                 // Nothing changed, so what was extracted is still valid
-                player.refreshAtNanos = now + timeToLiveNanos;
-                return player;
+                postponeRefreshOf(currentUrl, timeToLiveNanos);
+                return current();
             }
 
             final YoutubeJavaScriptExtractor.PlayerFile fetched;
@@ -238,12 +293,46 @@ final class YoutubeJavaScriptPlayerCache {
                 fetched = fetcher.fetch(videoId);
             } catch (final ParsingException e) {
                 // The old player is better than nothing, so keep it and try again later
-                player.refreshAtNanos = now + refreshRetryDelayNanos;
-                return player;
+                postponeRefreshOf(currentUrl, refreshRetryDelayNanos);
+                return current();
             }
 
-            player = new Player(fetched.url(), fetched.code(), now + timeToLiveNanos);
-            return player;
+            synchronized (lock) {
+                player = new Player(fetched.url(), fetched.code(),
+                        nanoClock.getAsLong() + timeToLiveNanos);
+                return player;
+            }
+        }
+    }
+
+    @Nullable
+    private Player currentIfFresh() {
+        synchronized (lock) {
+            final long now = nanoClock.getAsLong();
+            // The subtraction keeps working if the clock wraps around, unlike a comparison
+            if (player != null && player.refreshAtNanos - now > 0) {
+                return player;
+            }
+            return null;
+        }
+    }
+
+    @Nonnull
+    private Player current() {
+        synchronized (lock) {
+            return Objects.requireNonNull(player, "No player to use");
+        }
+    }
+
+    /**
+     * Moves the next refresh later in time, but only if the player still is the one the caller
+     * saw, so a refresh which finished in the meantime is not pushed away.
+     */
+    private void postponeRefreshOf(@Nullable final String url, final long delayNanos) {
+        synchronized (lock) {
+            if (player != null && (url == null || player.url.equals(url))) {
+                player.refreshAtNanos = nanoClock.getAsLong() + delayNanos;
+            }
         }
     }
 }

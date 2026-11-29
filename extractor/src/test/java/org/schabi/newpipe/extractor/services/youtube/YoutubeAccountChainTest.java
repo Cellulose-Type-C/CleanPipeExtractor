@@ -922,6 +922,21 @@ class YoutubeAccountChainTest {
                 .get(0).getResolution());
     }
 
+    @Test
+    void croppedAndUltrawideHlsDimensionsSnapToStandardTiers() throws Exception {
+        youtube.hlsBody = "#EXTM3U\n"
+                + "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=842x474,"
+                + "CODECS=\"avc1.4d401e,mp4a.40.2\"\n474.m3u8\n"
+                + "#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=630x354,"
+                + "CODECS=\"avc1.4d401e,mp4a.40.2\"\n354.m3u8\n"
+                + "#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x354,"
+                + "CODECS=\"avc1.4d401e,mp4a.40.2\"\nwide.m3u8\n";
+        final List<VideoStream> streams = YoutubeSafariHls.getVideoStreams(prepareHls(
+                "https://manifest.googlevideo.com/master/index.m3u8"));
+        assertEquals(List.of("480p", "360p", "480p"),
+                streams.stream().map(VideoStream::getResolution).toList());
+    }
+
     // Switching it off
 
     @Test

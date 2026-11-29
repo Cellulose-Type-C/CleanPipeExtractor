@@ -61,6 +61,7 @@ import org.schabi.newpipe.extractor.localization.TimeAgoPatternsManager;
 import org.schabi.newpipe.extractor.services.youtube.ItagItem;
 import org.schabi.newpipe.extractor.services.youtube.PoTokenProvider;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeBackgroundExecutor;
+import org.schabi.newpipe.extractor.services.youtube.YoutubeDiagnostics;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeMetaInfoHelper;
 import org.schabi.newpipe.extractor.services.youtube.YoutubePlayerClient;
@@ -209,8 +210,15 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             return null;
         }
 
-        final var textObject = getVideoPrimaryInfoRenderer().getObject("dateText");
-        final String rendererDateText = getTextFromObject(textObject);
+        final String rendererDateText;
+        try {
+            rendererDateText = getTextFromObject(
+                    getVideoPrimaryInfoRenderer().getObject("dateText"));
+        } catch (final ParsingException e) {
+            // The next response was not fetched (see onFetchPage): the micro format above is
+            // the best date there is then
+            return null;
+        }
         if (rendererDateText == null) {
             return null;
         } else if (rendererDateText.startsWith(PREMIERED_ON)) { // Premiered on 21 Feb 2020
@@ -769,6 +777,9 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         }
 
         try {
+            if (nextResponse == null) {
+                throw new ParsingException("The next response was not fetched");
+            }
             final MultiInfoItemsCollector collector = new MultiInfoItemsCollector(getServiceId());
 
             final JsonArray results = nextResponse
@@ -865,7 +876,16 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             // Never throws, a missing WEB response is handled when applying it
             setMetadataAndThumbnails(YoutubeBackgroundExecutor.await(webMetadataFuture));
 
-            nextResponse = YoutubeBackgroundExecutor.await(nextFuture);
+            // The next response carries the related items, the chapters and the metadata
+            // renderers, but not the streams: when YouTube rate-limits it (a 429, which is
+            // also what a bot check looks like) the video is still perfectly playable, so
+            // only what it carries is lost instead of the whole load failing.
+            try {
+                nextResponse = YoutubeBackgroundExecutor.await(nextFuture);
+            } catch (final Exception e) {
+                YoutubeDiagnostics.log(() -> "Could not fetch the next response: " + e);
+                nextResponse = null;
+            }
         } finally {
             // Does nothing for the requests which are done, and stops the ones which are not
             // needed any more if an earlier one failed
@@ -945,8 +965,12 @@ public class YoutubeStreamExtractor extends StreamExtractor {
      * @param webPlayerResponse the result of {@link #fetchWebClientMetadata}
      */
     private void setMetadataAndThumbnails(@Nullable final JsonObject webPlayerResponse) {
-        final JsonArray streamingThumbnails = playerResponse.getObject(VIDEO_DETAILS)
-                .getObject(THUMBNAIL).getArray(THUMBNAILS);
+        final JsonObject videoDetails = playerResponse != null
+                ? playerResponse.getObject(VIDEO_DETAILS) : null;
+        final JsonObject thumbnailObj = videoDetails != null
+                ? videoDetails.getObject(THUMBNAIL) : null;
+        final JsonArray streamingThumbnails = thumbnailObj != null
+                ? thumbnailObj.getArray(THUMBNAILS) : null;
         try {
             if (webPlayerResponse == null) {
                 throw new IllegalStateException("No WEB player response");
@@ -957,25 +981,34 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             playerMicroFormatRenderer = webPlayerResponse.getObject("microformat")
                     .getObject("playerMicroformatRenderer");
 
-            final JsonObject thumbnailWebJsonObj = webPlayerResponse.getObject(VIDEO_DETAILS)
-                    .getObject(THUMBNAIL);
+            final JsonObject webVideoDetails = webPlayerResponse.getObject(VIDEO_DETAILS);
+            final JsonObject thumbnailWebJsonObj = webVideoDetails != null
+                    ? webVideoDetails.getObject(THUMBNAIL) : null;
+            final JsonArray webThumbnails = thumbnailWebJsonObj != null
+                    ? thumbnailWebJsonObj.getArray(THUMBNAILS) : null;
+
             final boolean hasAccountThumbnails = streamingClient != null
                     && streamingClient.requiresAccount()
+                    && streamingThumbnails != null
                     && streamingThumbnails.streamAsJsonObjects()
                     .anyMatch(thumbnail -> !isNullOrEmpty(thumbnail.getString("url")));
             if (hasAccountThumbnails) {
                 thumbnailsArray = streamingThumbnails;
-            } else if (thumbnailWebJsonObj.getArray(THUMBNAILS).streamAsJsonObjects()
+            } else if (webThumbnails != null && webThumbnails.streamAsJsonObjects()
                     .anyMatch(thumbnail -> !isNullOrEmpty(thumbnail.getString("url")))) {
                 // WEB usually has higher quality images than the anonymous mobile clients.
-                thumbnailsArray = thumbnailWebJsonObj.getArray(THUMBNAILS);
+                thumbnailsArray = webThumbnails;
             } else {
-                thumbnailsArray = streamingThumbnails;
+                thumbnailsArray = streamingThumbnails != null
+                        ? streamingThumbnails : new JsonArray();
             }
         } catch (final Exception e) {
             // Set thumbnails from playerResponse
-            playerMicroFormatRenderer = new JsonObject();
-            thumbnailsArray = streamingThumbnails;
+            if (playerMicroFormatRenderer == null) {
+                playerMicroFormatRenderer = new JsonObject();
+            }
+            thumbnailsArray = streamingThumbnails != null
+                    ? streamingThumbnails : new JsonArray();
         }
     }
 
@@ -1036,7 +1069,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     //////////////////////////////////////////////////////////////////////////*/
 
     @Nonnull
-    private JsonObject getVideoPrimaryInfoRenderer() {
+    private JsonObject getVideoPrimaryInfoRenderer() throws ParsingException {
         if (videoPrimaryInfoRenderer != null) {
             return videoPrimaryInfoRenderer;
         }
@@ -1046,7 +1079,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     }
 
     @Nonnull
-    private JsonObject getVideoSecondaryInfoRenderer() {
+    private JsonObject getVideoSecondaryInfoRenderer() throws ParsingException {
         if (videoSecondaryInfoRenderer != null) {
             return videoSecondaryInfoRenderer;
         }
@@ -1056,7 +1089,11 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     }
 
     @Nonnull
-    private JsonObject getVideoInfoRenderer(@Nonnull final String videoRendererName) {
+    private JsonObject getVideoInfoRenderer(@Nonnull final String videoRendererName)
+            throws ParsingException {
+        if (nextResponse == null) {
+            throw new ParsingException("The next response was not fetched");
+        }
         return nextResponse.getObject("contents")
                 .getObject("twoColumnWatchNextResults")
                 .getObject("results")
@@ -1226,11 +1263,18 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         if (streamingData == null || !streamingData.has(streamingDataKey)) {
             return java.util.stream.Stream.empty();
         }
+        final JsonArray formatsArray = streamingData.getArray(streamingDataKey);
+        if (formatsArray == null) {
+            return java.util.stream.Stream.empty();
+        }
 
         final String streamingPoToken = streamingData.getString(
                 YoutubeStreamHelper.STREAMING_PO_TOKEN, poToken);
-        return streamingData.getArray(streamingDataKey).streamAsJsonObjects()
-                .filter(formatData -> formatData.getArray("drmFamilies").isEmpty())
+        return formatsArray.streamAsJsonObjects()
+                .filter(formatData -> {
+                    final JsonArray drmFamilies = formatData.getArray("drmFamilies");
+                    return drmFamilies == null || drmFamilies.isEmpty();
+                })
                 .map(formatData -> {
                     try {
                         final ItagItem itagItem = ItagItem.getItag(formatData.getInt("itag"));
@@ -1446,15 +1490,20 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     @Nonnull
     @Override
     public Privacy getPrivacy() {
-        return playerMicroFormatRenderer.getBoolean("isUnlisted")
-                || getVideoPrimaryInfoRenderer().getArray(BADGES)
-                .streamAsJsonObjects()
-                .anyMatch(badge ->
-                        "PRIVACY_UNLISTED".equals(badge.getObject(METADATA_BADGE_RENDERER)
-                                .getObject("icon")
-                                .getString("iconType")))
-                ? Privacy.UNLISTED
-                : Privacy.PUBLIC;
+        final boolean unlisted;
+        try {
+            unlisted = playerMicroFormatRenderer.getBoolean("isUnlisted")
+                    || getVideoPrimaryInfoRenderer().getArray(BADGES)
+                    .streamAsJsonObjects()
+                    .anyMatch(badge ->
+                            "PRIVACY_UNLISTED".equals(badge.getObject(METADATA_BADGE_RENDERER)
+                                    .getObject("icon")
+                                    .getString("iconType")));
+        } catch (final ParsingException e) {
+            // The next response was not fetched (see onFetchPage): assume the video is public
+            return Privacy.PUBLIC;
+        }
+        return unlisted ? Privacy.UNLISTED : Privacy.PUBLIC;
     }
 
     @Nonnull
@@ -1497,7 +1546,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     @Override
     public List<StreamSegment> getStreamSegments() throws ParsingException {
 
-        if (!nextResponse.has("engagementPanels")) {
+        if (nextResponse == null || !nextResponse.has("engagementPanels")) {
             return Collections.emptyList();
         }
 
@@ -1566,6 +1615,9 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     @Nonnull
     @Override
     public List<MetaInfo> getMetaInfo() throws ParsingException {
+        if (nextResponse == null) {
+            return Collections.emptyList();
+        }
         return YoutubeMetaInfoHelper.getMetaInfo(nextResponse
                 .getObject("contents")
                 .getObject("twoColumnWatchNextResults")

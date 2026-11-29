@@ -319,6 +319,9 @@ public enum YoutubePlayerClient {
                 return Optional.of(client);
             }
         }
+        if (streamingUrl.contains(".m3u8") || streamingUrl.contains("manifest.googlevideo.com")) {
+            return Optional.of(WEB_SAFARI);
+        }
         return Optional.empty();
     }
 }

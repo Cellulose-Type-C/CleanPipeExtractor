@@ -160,11 +160,11 @@ record YoutubeAccountSession(@Nonnull String visitorData,
             }
         }
 
-        final List<JsonObject> playerResponses = extractObjects(html, INITIAL_PLAYER_RESPONSE);
+        final JsonObject playerResponse = extractPlayerResponse(html);
         return new YoutubeAccountSession(visitorData, delegated, user,
                 readSessionIndex(config.get("SESSION_INDEX")),
                 config.getBoolean("LOGGED_IN", false),
-                playerResponses.isEmpty() ? new JsonObject() : playerResponses.get(0),
+                playerResponse,
                 readBrowserCookies(headers));
     }
 
@@ -214,6 +214,49 @@ record YoutubeAccountSession(@Nonnull String visitorData,
     }
 
     /**
+     * Reads the player response of the page, tolerating property and whitespace variations.
+     */
+    @Nonnull
+    static JsonObject extractPlayerResponse(@Nonnull final String html) {
+        final List<JsonObject> playerResponses = extractObjects(html, INITIAL_PLAYER_RESPONSE);
+        if (!playerResponses.isEmpty()) {
+            return playerResponses.get(0);
+        }
+        final String name = "ytInitialPlayerResponse";
+        int from = 0;
+        while (true) {
+            final int found = html.indexOf(name, from);
+            if (found < 0) {
+                return new JsonObject();
+            }
+            from = found + name.length();
+            int position = html.startsWith("\"]", from) ? from + 2 : from;
+            while (position < html.length() && Character.isWhitespace(html.charAt(position))) {
+                position++;
+            }
+            if (position >= html.length() || html.charAt(position) != '=') {
+                continue;
+            }
+            position++;
+            while (position < html.length() && Character.isWhitespace(html.charAt(position))) {
+                position++;
+            }
+            if (position >= html.length() || html.charAt(position) != '{') {
+                continue;
+            }
+            final int end = findEndOfObject(html, position);
+            if (end < 0) {
+                continue;
+            }
+            try {
+                return JsonParser.object().from(html.substring(position, end + 1));
+            } catch (final JsonParserException ignored) {
+                // Something else which looks like it, the next one may be it
+            }
+        }
+    }
+
+    /**
      * Reads the objects which follow a text in a page, by finding where each one ends, as they
      * are followed by more code.
      */
@@ -227,8 +270,11 @@ record YoutubeAccountSession(@Nonnull String visitorData,
             if (found < 0) {
                 return objects;
             }
-            final int start = found + prefix.length();
+            int start = found + prefix.length();
             from = start;
+            while (start < html.length() && Character.isWhitespace(html.charAt(start))) {
+                start++;
+            }
             if (start >= html.length() || html.charAt(start) != '{') {
                 continue;
             }

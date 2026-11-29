@@ -266,4 +266,34 @@ class YoutubeJavaScriptPlayerManagerSolverTest {
 
         assertTrue(YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable());
     }
+
+    @Test
+    void signatureTimestampAndSolverShareOnePlayerWhenIframeApiRotates() throws Exception {
+        final AtomicInteger iframeCalls = new AtomicInteger();
+        final List<String> playerUrls = new ArrayList<>();
+        NewPipe.init(new Downloader() {
+            @Override
+            public Response execute(final Request request) {
+                if (request.url().contains("iframe_api")) {
+                    final int call = iframeCalls.incrementAndGet();
+                    final String id = call == 1 ? "aaaa1111" : "bbbb2222";
+                    final String body = "var a = \"https:\\/\\/www.youtube.com\\/s\\/player\\/"
+                            + id + "\\/widget.js\";";
+                    return new Response(200, "OK", Map.of(), body, request.url());
+                }
+                playerUrls.add(request.url());
+                final String sts = request.url().contains("aaaa1111")
+                        ? "signatureTimestamp:11111"
+                        : "signatureTimestamp:22222";
+                return new Response(200, "OK", Map.of(), sts, request.url());
+            }
+        });
+        YoutubeJavaScriptPlayerManager.clearAllCaches();
+
+        assertEquals(11111, YoutubeJavaScriptPlayerManager.getSignatureTimestamp("video"));
+        assertEquals("dcba", YoutubeJavaScriptPlayerManager.deobfuscateSignature("video", "abcd"));
+        assertEquals(1, iframeCalls.get());
+        assertEquals(1, playerUrls.size());
+        assertTrue(playerUrls.get(0).contains("/s/player/aaaa1111/"));
+    }
 }

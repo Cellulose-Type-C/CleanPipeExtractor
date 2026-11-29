@@ -37,7 +37,7 @@ public final class YoutubeSafariHls {
     private static final String STREAM_ID_PREFIX = "web-safari-hls-";
     private static final String VARIANT_TAG = "#EXT-X-STREAM-INF:";
     private static final Pattern ATTRIBUTE =
-            Pattern.compile("(?:^|,)\\s*([A-Z0-9-]+)=(?:\"([^\"]*)\"|([^,]*))");
+            Pattern.compile("(?:^|,)\\s*([a-zA-Z0-9_-]+)=(?:\"([^\"]*)\"|([^,]*))");
     private static final Pattern PATH_N = Pattern.compile("/n/([^/]+)(?=/|$)");
     private static final int MAX_FAILED_VIDEOS = 128;
     private static final long FAILURE_TTL_NANOS = Duration.ofMinutes(10).toNanos();
@@ -85,9 +85,12 @@ public final class YoutubeSafariHls {
     @Nonnull
     private static JsonArray parseMaster(@Nonnull final String videoId,
                                          @Nonnull final String manifestUrl,
-                                         @Nonnull final String manifest,
+                                         @Nullable final String manifest,
                                          @Nonnull final Map<String, String> solvedN)
             throws ParsingException {
+        if (manifest == null) {
+            throw new ParsingException("Safari returned an empty HLS manifest");
+        }
         final String text = manifest.startsWith("\uFEFF") ? manifest.substring(1) : manifest;
         if (!text.trim().startsWith("#EXTM3U")) {
             throw new ParsingException("Safari did not return an HLS playlist");
@@ -96,21 +99,27 @@ public final class YoutubeSafariHls {
         final Set<String> externalAudioGroups = new HashSet<>();
         for (final String raw : lines) {
             final String line = raw.trim();
-            if (line.startsWith("#EXT-X-SESSION-KEY:")) {
+            if (line.startsWith("#EXT-X-SESSION-KEY:") || line.startsWith("#EXT-X-KEY:")) {
                 final Map<String, String> attrs = attributes(line.substring(line.indexOf(':') + 1));
-                if (!"NONE".equals(attrs.get("METHOD"))) {
+                if (!"NONE".equalsIgnoreCase(attrs.get("METHOD"))) {
                     throw new ParsingException("Safari returned protected HLS streams");
                 }
             }
             if (line.startsWith("#EXT-X-MEDIA:")) {
                 final Map<String, String> attrs = attributes(line.substring(line.indexOf(':') + 1));
-                if ("AUDIO".equals(attrs.get("TYPE")) && attrs.containsKey("URI")) {
+                if ("AUDIO".equalsIgnoreCase(attrs.get("TYPE")) && attrs.containsKey("URI")) {
                     final String groupId = attrs.get("GROUP-ID");
                     if (groupId != null) {
                         externalAudioGroups.add(groupId);
                     }
                 }
             }
+        }
+        final URI baseUri;
+        try {
+            baseUri = URI.create(manifestUrl);
+        } catch (final IllegalArgumentException e) {
+            throw new ParsingException("Safari returned an invalid manifest URL", e);
         }
         final JsonArray variants = new JsonArray();
         final Set<String> seenUrls = new HashSet<>();
@@ -128,40 +137,73 @@ public final class YoutubeSafariHls {
             pending = null;
             // This first implementation only offers combined AVC/AAC renditions. A video-only
             // rendition with an external audio group must not be offered as combined playback.
-            final String codecs = attrs.getOrDefault("CODECS", "");
+            final String codecs = attrs.getOrDefault("CODECS", "")
+                    .toLowerCase(java.util.Locale.ROOT);
             final String audio = attrs.get("AUDIO");
             if ((audio != null && externalAudioGroups.contains(audio))
                     || !(codecs.contains("avc1") || codecs.contains("avc3"))
                     || !codecs.contains("mp4a")) {
                 continue;
             }
-            final String[] resolution = attrs.getOrDefault("RESOLUTION", "").split("x");
+            final String[] resolution = attrs.getOrDefault("RESOLUTION", "").split("[xX]");
             if (resolution.length != 2) {
                 continue;
             }
             try {
+                final int width = Integer.parseInt(resolution[0]);
                 final int height = Integer.parseInt(resolution[1]);
-                final double fps = Double.parseDouble(attrs.getOrDefault("FRAME-RATE", "30"));
-                if (height <= 0 || !Double.isFinite(fps) || fps <= 0) {
+                double fps = 30.0;
+                final String frameRateStr = attrs.get("FRAME-RATE");
+                if (frameRateStr != null && !frameRateStr.isEmpty()) {
+                    try {
+                        final double parsedFps = Double.parseDouble(frameRateStr);
+                        if (Double.isFinite(parsedFps) && parsedFps > 0) {
+                            fps = parsedFps;
+                        }
+                    } catch (final NumberFormatException ignored) {
+                        // Keep default 30 fps
+                    }
+                }
+                if (width <= 0 || height <= 0 || !Double.isFinite(fps) || fps <= 0) {
                     continue;
                 }
-                final String url = solveUrl(videoId,
-                        URI.create(manifestUrl).resolve(line).toString(), solvedN);
+                final String url = solveUrl(videoId, baseUri.resolve(line).toString(), solvedN);
                 final String scheme = URI.create(url).getScheme();
                 if (!("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))
                         || !seenUrls.add(url)) {
                     continue;
                 }
+                final int tier = canonicalResolutionTier(width, height);
+                final long roundedFps = Math.round(fps);
                 final JsonObject variant = new JsonObject();
                 variant.put("url", url);
-                variant.put("resolution", height + "p"
-                        + (fps > 30 ? Long.toString(Math.round(fps)) : ""));
+                variant.put("resolution", tier + "p"
+                        + (roundedFps > 30 ? Long.toString(roundedFps) : ""));
                 variants.add(variant);
-            } catch (final IllegalArgumentException ignored) {
+            } catch (final IllegalArgumentException | ParsingException ignored) {
                 // One malformed rendition does not prevent using the others.
             }
         }
         return variants;
+    }
+
+    private static final int[] STANDARD_TIERS = {144, 240, 360, 480, 720, 1080, 1440, 2160, 4320};
+
+    /**
+     * Maps raw HLS frame dimensions (including cropped, 4:3, 21:9, or vertical streams like
+     * 842x474 or 630x354) to standard YouTube quality tiers (e.g. 480p, 360p).
+     */
+    static int canonicalResolutionTier(final int width, final int height) {
+        final int shortSide = Math.min(width, height);
+        final int longSide = Math.max(width, height);
+        final int effective = Math.max(shortSide, (int) Math.round(longSide * 9.0 / 16.0));
+        for (final int tier : STANDARD_TIERS) {
+            final int tolerance = Math.max(12, tier / 10);
+            if (Math.abs(effective - tier) <= tolerance) {
+                return tier;
+            }
+        }
+        return effective;
     }
 
     @Nonnull
@@ -169,8 +211,8 @@ public final class YoutubeSafariHls {
         final Map<String, String> result = new HashMap<>();
         final Matcher matcher = ATTRIBUTE.matcher(text);
         while (matcher.find()) {
-            result.put(matcher.group(1), matcher.group(2) != null
-                    ? matcher.group(2) : matcher.group(3));
+            result.put(matcher.group(1).toUpperCase(java.util.Locale.ROOT),
+                    matcher.group(2) != null ? matcher.group(2) : matcher.group(3));
         }
         return result;
     }
@@ -207,25 +249,39 @@ public final class YoutubeSafariHls {
             }
         }
         // Relative child playlists can inherit an already solved n from the master.
-        final Matcher matcher = PATH_N.matcher(URI.create(solved).getRawPath());
-        if (matcher.find() && !solvedN.containsValue(matcher.group(1))) {
-            final String challenge = matcher.group(1);
-            String answer = solvedN.get(challenge);
-            if (answer == null) {
-                final String answerUrl = YoutubeJavaScriptPlayerManager
-                        .getUrlWithThrottlingParameterDeobfuscated(videoId,
-                                "https://www.youtube.com/?n=" + challenge);
-                final String deobfuscated = YoutubeThrottlingParameterUtils
-                        .getThrottlingParameterFromStreamingUrl(answerUrl);
-                answer = deobfuscated != null ? deobfuscated
-                        : answerUrl.substring(answerUrl.indexOf("?n=") + 3);
-                solvedN.put(challenge, answer);
-            }
-            final String oldPart = matcher.group();
-            final int start = solved.indexOf(oldPart);
-            if (start >= 0 && answer != null) {
-                solved = solved.substring(0, start) + "/n/" + answer
-                        + solved.substring(start + oldPart.length());
+        final String path;
+        try {
+            path = URI.create(solved).getRawPath();
+        } catch (final IllegalArgumentException e) {
+            throw new ParsingException("Safari returned a malformed HLS address", e);
+        }
+        if (path != null) {
+            final Matcher matcher = PATH_N.matcher(path);
+            if (matcher.find() && !solvedN.containsValue(matcher.group(1))) {
+                final String challenge = matcher.group(1);
+                String answer = solvedN.get(challenge);
+                if (answer == null) {
+                    final String answerUrl = YoutubeJavaScriptPlayerManager
+                            .getUrlWithThrottlingParameterDeobfuscated(videoId,
+                                    "https://www.youtube.com/?n=" + challenge);
+                    final String deobfuscated = YoutubeThrottlingParameterUtils
+                            .getThrottlingParameterFromStreamingUrl(answerUrl);
+                    if (deobfuscated != null) {
+                        answer = deobfuscated;
+                    } else {
+                        final int idx = answerUrl.indexOf("?n=");
+                        answer = idx >= 0 ? answerUrl.substring(idx + 3) : null;
+                    }
+                    if (answer != null) {
+                        solvedN.put(challenge, answer);
+                    }
+                }
+                final String oldPart = matcher.group();
+                final int start = solved.indexOf(oldPart);
+                if (start >= 0 && answer != null) {
+                    solved = solved.substring(0, start) + "/n/" + answer
+                            + solved.substring(start + oldPart.length());
+                }
             }
         }
         return solved;
@@ -247,13 +303,21 @@ public final class YoutubeSafariHls {
         }
         for (int i = 0; i < variants.size(); i++) {
             final JsonObject variant = variants.getObject(i);
+            if (variant == null) {
+                continue;
+            }
+            final String url = variant.getString("url");
+            final String resolution = variant.getString("resolution", "");
+            if (url == null || url.isEmpty()) {
+                continue;
+            }
             streams.add(new VideoStream.Builder()
                     .setId(STREAM_ID_PREFIX + i)
-                    .setContent(variant.getString("url"), true)
+                    .setContent(url, true)
                     .setMediaFormat(MediaFormat.MPEG_4)
                     .setDeliveryMethod(DeliveryMethod.HLS)
-                    .setManifestUrl(streamingData.getString("hlsManifestUrl"))
-                    .setResolution(variant.getString("resolution"))
+                    .setManifestUrl(streamingData.getString("hlsManifestUrl", ""))
+                    .setResolution(resolution)
                     .setIsVideoOnly(false)
                     .build());
         }

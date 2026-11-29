@@ -180,6 +180,18 @@ final class YoutubeChallengeSolver {
     }
 
     /**
+     * Forgets the current player state if it no longer matches the canonical cached player URL.
+     */
+    void ensurePlayerUrl(@Nonnull final String url) {
+        synchronized (lock) {
+            if (state != null && !state.player.url().equals(url)) {
+                state = null;
+                lookAgainAtNanos = 0;
+            }
+        }
+    }
+
+    /**
      * Forgets the player and everything which was learnt from it.
      */
     void clear() {

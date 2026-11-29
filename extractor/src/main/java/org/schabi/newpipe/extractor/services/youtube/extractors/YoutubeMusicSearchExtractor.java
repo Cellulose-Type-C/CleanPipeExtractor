@@ -28,6 +28,7 @@ import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler;
 import org.schabi.newpipe.extractor.search.SearchExtractor;
+import org.schabi.newpipe.extractor.services.youtube.YoutubeService;
 import org.schabi.newpipe.extractor.utils.JsonUtils;
 
 import java.io.IOException;
@@ -89,7 +90,8 @@ public class YoutubeMusicSearchExtractor extends SearchExtractor {
                         .value("hl", "en-GB")
                         .value("gl", getExtractorContentCountry().getCountryCode())
                         .value("platform", "DESKTOP")
-                        .value("utcOffsetMinutes", 0)
+                        .value("utcOffsetMinutes", YoutubeService.getCountryUtcOffsetMinutes(
+                                getExtractorContentCountry().getCountryCode()))
                     .end()
                     .object("request")
                         .array("internalExperimentFlags")
@@ -222,7 +224,8 @@ public class YoutubeMusicSearchExtractor extends SearchExtractor {
                         .value("hl", "en-GB")
                         .value("gl", getExtractorContentCountry().getCountryCode())
                         .value("platform", "DESKTOP")
-                        .value("utcOffsetMinutes", 0)
+                        .value("utcOffsetMinutes", YoutubeService.getCountryUtcOffsetMinutes(
+                                getExtractorContentCountry().getCountryCode()))
                     .end()
                     .object("request")
                         .array("internalExperimentFlags")

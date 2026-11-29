@@ -1138,7 +1138,8 @@ public final class YoutubeParsingHelper {
                         .value("clientVersion", getClientVersion())
                         .value("originalUrl", "https://www.youtube.com")
                         .value("platform", DESKTOP_CLIENT_PLATFORM)
-                        .value("utcOffsetMinutes", 0)
+                        .value("utcOffsetMinutes",
+                                YoutubeCountryConfig.getUtcOffsetMinutes(contentCountry))
                     .end()
                     .object("request")
                         .array("internalExperimentFlags")
@@ -1574,7 +1575,8 @@ public final class YoutubeParsingHelper {
 
         builder.value("hl", localization.getLocalizationCode())
                 .value("gl", contentCountry.getCountryCode())
-                .value("utcOffsetMinutes", 0)
+                .value("utcOffsetMinutes",
+                        YoutubeCountryConfig.getUtcOffsetMinutes(contentCountry))
                 .end();
 
         if (embedUrl != null) {
