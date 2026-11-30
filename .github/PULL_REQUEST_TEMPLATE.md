@@ -1,3 +1,3 @@
-- [ ] I carefully read the [contribution guidelines](https://github.com/TeamNewPipe/NewPipe/blob/HEAD/.github/CONTRIBUTING.md) and agree to them.
-- [ ] I have tested the API against [NewPipe](https://github.com/TeamNewPipe/NewPipe).
-- [ ] I agree to create a pull request for [NewPipe](https://github.com/TeamNewPipe/NewPipe) as soon as possible to make it compatible with the changed API.
+- [ ] I carefully read the [contribution guidelines](https://github.com/Cellulose-Type-C/CleanPipe/blob/HEAD/.github/CONTRIBUTING.md) and agree to them.
+- [ ] I have tested the API against [CleanPipe](https://github.com/Cellulose-Type-C/CleanPipe).
+- [ ] I agree to create a pull request for [CleanPipe](https://github.com/Cellulose-Type-C/CleanPipe) as soon as possible to make it compatible with the changed API.

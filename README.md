@@ -1,6 +1,6 @@
 # CleanPipe Extractor
 
-[![CI](https://github.com/TeamNewPipe/CleanPipeExtractor/actions/workflows/ci.yml/badge.svg?branch=dev&event=schedule)](https://github.com/TeamNewPipe/CleanPipeExtractor/actions/workflows/ci.yml) [![JIT Pack Badge](https://jitpack.io/v/teamnewpipe/CleanPipeExtractor.svg)](https://jitpack.io/#teamnewpipe/CleanPipeExtractor) [JDoc](https://teamnewpipe.github.io/CleanPipeExtractor/javadoc/) • [Documentation](https://teamnewpipe.github.io/documentation/)
+[![CI](https://github.com/Cellulose-Type-C/CleanPipeExtractor/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/Cellulose-Type-C/CleanPipeExtractor/actions/workflows/ci.yml)
 
 CleanPipe Extractor is a library for extracting video details, playable stream links, and other data from YouTube. It can be used independently of the CleanPipe app.
 
@@ -11,7 +11,7 @@ CleanPipe Extractor is available at JitPack's Maven repo.
 If you're using Gradle, you could add CleanPipe Extractor as a dependency with the following steps:
 
 1. Add `maven { url 'https://jitpack.io' }` to the `repositories` in your `build.gradle`.
-2. Add `implementation 'com.github.teamnewpipe:CleanPipeExtractor:INSERT_VERSION_HERE'` to the `dependencies` in your `build.gradle`. Replace `INSERT_VERSION_HERE` with the [latest release](https://github.com/TeamNewPipe/CleanPipeExtractor/releases/latest).
+2. Add `implementation 'com.github.Cellulose-Type-C:CleanPipeExtractor:INSERT_VERSION_HERE'` to the `dependencies` in your `build.gradle`. Replace `INSERT_VERSION_HERE` with the [latest release](https://github.com/Cellulose-Type-C/CleanPipeExtractor/releases/latest).
 3. YouTube streams need their JavaScript challenges solved, which needs a modern JavaScript engine (Rhino can not run the solver). Give it a `YoutubeJavaScriptRuntime` with `YoutubeService.setJavaScriptRuntime`, such as one built on QuickJS. Without one, only the streams which have no challenges can be used.
 
 > [!NOTE]
