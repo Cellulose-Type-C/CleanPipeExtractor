@@ -38,8 +38,10 @@ class YoutubePlayerClientTest {
 
     @Test
     void streamingUrlOfAnotherClientIsNotRecognized() {
+        assertEquals(Optional.of(YoutubePlayerClient.WEB_SAFARI), YoutubePlayerClient
+                .ofStreamingUrl("https://x.googlevideo.com/videoplayback?a=1&c=WEB&b=2"));
         assertEquals(Optional.empty(), YoutubePlayerClient.ofStreamingUrl(
-                "https://x.googlevideo.com/videoplayback?a=1&c=WEB&b=2"));
+                "https://x.googlevideo.com/videoplayback?a=1&c=TVHTML5&b=2"));
         assertEquals(Optional.empty(), YoutubePlayerClient.ofStreamingUrl(
                 "https://x.googlevideo.com/videoplayback?a=1&abc=IOS"));
         assertEquals(Optional.empty(), YoutubePlayerClient.ofStreamingUrl(
@@ -68,7 +70,8 @@ class YoutubePlayerClientTest {
     @Test
     void onlyTheAccountClientNeedsAnAccountAndTheJavaScriptPlayer() {
         for (final YoutubePlayerClient client : YoutubePlayerClient.values()) {
-            final boolean account = client == YoutubePlayerClient.WEB_CREATOR;
+            final boolean account = client == YoutubePlayerClient.WEB_CREATOR
+                    || client == YoutubePlayerClient.WEB_SAFARI;
             assertEquals(account, client.requiresAccount(), client.name());
             assertEquals(account, client.requiresJavaScript(), client.name());
         }

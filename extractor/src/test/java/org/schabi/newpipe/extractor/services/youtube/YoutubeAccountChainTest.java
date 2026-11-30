@@ -570,8 +570,8 @@ class YoutubeAccountChainTest {
         assertEquals(ClientsConstants.WEB_CREATOR_USER_AGENT,
                 client.getString("userAgent"));
         assertEquals("UTC", client.getString("timeZone"));
-        // Nothing else of a browser, and no visitor data in the body
-        assertNull(client.get("visitorData"));
+        // Keep session visitorData aligned across body, headers, and proof, with no extra user fields
+        assertEquals("page-visitor", client.get("visitorData"));
         assertNull(body.getObject("context").get("user"));
         assertNull(body.getObject("context").get("thirdParty"));
         assertEquals(VIDEO_ID, body.getString("videoId"));

@@ -4,9 +4,13 @@ updates:
   - package-ecosystem: "gradle"
     directory: "/"
     schedule:
-      interval: "daily"
+      interval: "monthly"
+    ignore:
+      # Checkstyle 14.x removes/breaks JavadocStyle used in checkstyle/checkstyle.xml
+      - dependency-name: "com.puppycrawl.tools:checkstyle"
+        versions: [">= 14.0.0"]
   # Maintain dependencies for GitHub Actions
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "daily"
+      interval: "monthly"

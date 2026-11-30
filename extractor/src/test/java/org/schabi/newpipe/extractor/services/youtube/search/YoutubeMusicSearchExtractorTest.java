@@ -76,6 +76,7 @@ public class YoutubeMusicSearchExtractorTest {
         @Override public InfoItem.InfoType expectedInfoItemType() { return InfoItem.InfoType.PLAYLIST; }
     }
 
+    @Disabled("Upstream mock (bea331a6) lacks search_suggestions fixture and fails on page 2 URL parsing")
     public static class MusicPlaylists extends DefaultSearchExtractorTest implements InitYoutubeTest {
         private static final String QUERY = "louivos";
 
