@@ -4,7 +4,7 @@ package youtube.playlists;
 
 option java_outer_classname = "PlaylistProtobufContinuation";
 option java_multiple_files = false;
-option java_package = "org.schabi.newpipe.extractor.services.youtube.protos.playlist";
+option java_package = "org.cleanpipe.extractor.services.youtube.protos.playlist";
 option optimize_for = LITE_RUNTIME;
 
 message PlaylistContinuation {

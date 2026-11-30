@@ -4,7 +4,7 @@ package youtube.video;
 
 option java_outer_classname = "Xtags";
 option java_multiple_files = false;
-option java_package = "org.schabi.newpipe.extractor.services.youtube.protos.video";
+option java_package = "org.cleanpipe.extractor.services.youtube.protos.video";
 option optimize_for = LITE_RUNTIME;
 
 message KeyValuePair {

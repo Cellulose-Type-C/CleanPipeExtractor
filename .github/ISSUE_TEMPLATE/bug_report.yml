@@ -45,7 +45,7 @@ body:
 
         If you can't cause the bug to show up again reliably (and hence don't have a proper set of steps to give us), please still try to give as many details as possible on how you think you encountered the bug.
       placeholder: |
-        1. Init NewPipe with 'NewPipe.init(...)'
+        1. Initialize CleanPipe Extractor with 'NewPipe.init(...)'
         2. Create a StreamExtractor for xyz: 'StreamExtractor e = YouTube.getStreamExtractor(xyz.com)'
         3. Get the description 'e.getDescription()'
     validations:

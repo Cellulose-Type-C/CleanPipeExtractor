@@ -1,0 +1,55 @@
+/*
+ * Created by Christian Schabesberger on 18.11.16.
+ *
+ * Copyright (C) 2016 Christian Schabesberger <chris.schabesberger@mailbox.org>
+ * YoutubeSuggestionExtractorTest.java is part of CleanPipe Extractor.
+ *
+ * CleanPipe Extractor is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * CleanPipe Extractor is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with CleanPipe Extractor.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package org.cleanpipe.extractor.services.youtube;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.cleanpipe.extractor.ServiceList.YouTube;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.cleanpipe.downloader.DownloaderFactory;
+import org.cleanpipe.extractor.NewPipe;
+import org.cleanpipe.extractor.exceptions.ExtractionException;
+import org.cleanpipe.extractor.localization.Localization;
+import org.cleanpipe.extractor.services.youtube.extractors.YoutubeSuggestionExtractor;
+import org.cleanpipe.extractor.suggestion.SuggestionExtractor;
+
+import java.io.IOException;
+
+/**
+ * Test for {@link YoutubeSuggestionExtractor}
+ */
+class YoutubeSuggestionExtractorTest {
+
+    private static SuggestionExtractor suggestionExtractor;
+
+    @BeforeAll
+    public static void setUp() throws Exception {
+        YoutubeTestsUtils.ensureStateless();
+        NewPipe.init(DownloaderFactory.getDownloader(YoutubeSuggestionExtractorTest.class), new Localization("de", "DE"));
+        suggestionExtractor = YouTube.getSuggestionExtractor();
+    }
+
+    @Test
+    void testIfSuggestions() throws IOException, ExtractionException {
+        assertFalse(suggestionExtractor.suggestionList("hello").isEmpty());
+    }
+}

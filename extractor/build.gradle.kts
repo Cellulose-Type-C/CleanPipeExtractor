@@ -90,8 +90,8 @@ checkstyle {
 // Exclude Protobuf generated files from Checkstyle
 tasks.checkstyleMain {
     exclude(
-        "org/schabi/newpipe/extractor/services/youtube/protos",
-        "org/schabi/newpipe/extractor/timeago"
+        "org/cleanpipe/extractor/services/youtube/protos",
+        "org/cleanpipe/extractor/timeago"
     )
 }
 
@@ -136,12 +136,12 @@ protobuf {
 // Run "./gradlew publishReleasePublicationToLocalRepository" to generate release JARs locally
 publishing {
     publications {
-        val mavenGroupId = "net.newpipe"
+        val mavenGroupId = "org.cleanpipe"
         val mavenArtifactId = "extractor"
         fun MavenPublication.setupPOM() = pom {
             name = "CleanPipe Extractor"
             description = "A library for extracting data from YouTube, used in CleanPipe"
-            url = "https://github.com/TeamNewPipe/CleanPipeExtractor"
+            url = "https://github.com/Cellulose-Type-C/CleanPipeExtractor"
 
             licenses {
                 license {
@@ -151,16 +151,16 @@ publishing {
             }
 
             scm {
-                url = "https://github.com/TeamNewPipe/CleanPipeExtractor"
-                connection = "scm:git:git@github.com:TeamNewPipe/CleanPipeExtractor.git"
-                developerConnection = "scm:git:git@github.com:TeamNewPipe/CleanPipeExtractor.git"
+                url = "https://github.com/Cellulose-Type-C/CleanPipeExtractor"
+                connection = "scm:git:git@github.com:Cellulose-Type-C/CleanPipeExtractor.git"
+                developerConnection = "scm:git:git@github.com:Cellulose-Type-C/CleanPipeExtractor.git"
             }
 
             developers {
                 developer {
-                    id = "newpipe"
-                    name = "Team NewPipe"
-                    email = "team@newpipe.net"
+                    id = "cellulose-type-c"
+                    name = "Cellulose-Type-C"
+                    url = "https://github.com/Cellulose-Type-C"
                 }
             }
         }

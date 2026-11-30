@@ -31,7 +31,7 @@ repositories {
 }
 
 dependencies {
-    implementation("net.newpipe:extractor:${LAST_COMMIT_SHORT_HASH}-SNAPSHOT")
+    implementation("org.cleanpipe:extractor:${LAST_COMMIT_SHORT_HASH}-SNAPSHOT")
 }
 ```
 
@@ -42,7 +42,7 @@ To test changes quickly you can build the library locally. A good approach would
 ```groovy
 includeBuild('../CleanPipeExtractor') {
     dependencySubstitution {
-        substitute module('com.github.teamnewpipe:CleanPipeExtractor') with project(':extractor')
+        substitute module('com.github.Cellulose-Type-C:CleanPipeExtractor') with project(':extractor')
     }
 }
 ```
@@ -52,7 +52,7 @@ Another approach would be to use the local Maven repository, here's a gist of ho
 1. Add `mavenLocal()` in your project `repositories` list (usually as the first entry to give priority above the others).
 2. It's _recommended_ that you change the `version` of this library (e.g. `LOCAL_SNAPSHOT`).
 3. Run gradle's `ìnstall` task to deploy this library to your local repository (using the wrapper, present in the root of this project: `./gradlew install`)
-4. Change the dependency version used in your project to match the one you chose in step 2 (`implementation 'com.github.teamnewpipe:CleanPipeExtractor:LOCAL_SNAPSHOT'`)
+4. Change the dependency version used in your project to match the one you chose in step 2 (`implementation 'com.github.Cellulose-Type-C:CleanPipeExtractor:LOCAL_SNAPSHOT'`)
 
 
 > [!TIP]
@@ -65,7 +65,7 @@ Only YouTube is supported. Its service ID remains `0`.
 Apps switching from the version with multiple services must remove references to the other
 services. Their service IDs, names, and URLs are no longer recognized, and saved items from those
 services cannot be opened with this library. The Java package names remain
-`org.schabi.newpipe.extractor`.
+`org.cleanpipe.extractor`.
 
 ## License
 
