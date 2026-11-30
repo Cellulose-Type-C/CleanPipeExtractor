@@ -1,78 +1,87 @@
-# CleanPipe Extractor
+<h1 align="center">CleanPipe Extractor</h1>
+<p align="center"><b>A lightweight, YouTube-only extraction library forked from NewPipeExtractor for <a href="https://github.com/Cellulose-Type-C/CleanPipe">CleanPipe</a>.</b></p>
 
-[![CI](https://github.com/Cellulose-Type-C/CleanPipeExtractor/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/Cellulose-Type-C/CleanPipeExtractor/actions/workflows/ci.yml)
+<p align="center">
+  <a href="https://github.com/Cellulose-Type-C/CleanPipeExtractor/actions/workflows/ci.yml"><img src="https://github.com/Cellulose-Type-C/CleanPipeExtractor/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI"></a>
+  <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPL%20v3-blue.svg" alt="License: GPLv3"></a>
+</p>
 
-CleanPipe Extractor is a library for extracting video details, playable stream links, and other data from YouTube. It can be used independently of the CleanPipe app.
+CleanPipe Extractor is a modernized, YouTube-focused extraction library built for Android (Java 17 bytecode, desugaring-compatible) and JVM desktop targets. It can also be used standalone outside the [CleanPipe](https://github.com/Cellulose-Type-C/CleanPipe) app.
+
+> [!NOTE]
+> CleanPipe Extractor is an independent fork of [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) and is not affiliated with NewPipe, Google, or YouTube.
+
+## What Changed vs. Upstream NewPipeExtractor
+
+* **YouTube-only focus:** Removed legacy non-YouTube services (SoundCloud, Bandcamp, media.ccc.de, and PeerTube) to cut dependencies, binary size, and maintenance overhead. YouTube remains `ServiceList.YouTube` (service ID `0`).
+* **`org.cleanpipe.*` package namespace:** Internal packages, generated timeago parsers, protobuf packages, and Maven coordinates are migrated to `org.cleanpipe.extractor` / `org.cleanpipe:extractor`.
+* **Player client fallback chain:** Tries `VISIONOS` → `IOS` → `ANDROID_VR` → `ANDROID` for anonymous extraction before falling back to signed-in clients.
+* **Signed-in playback recovery (`WEB_SAFARI` & `WEB_CREATOR`):** Supports signed-in HLS streams via `WEB_SAFARI` with automatic fallback to YouTube Studio (`WEB_CREATOR`) and session-aligned `PoTokenProvider` support.
+* **Country & localization controls:** Supports per-country timezone/language alignment and optional anonymous country search without disturbing English UI parsing.
+* **Bundled QuickJS/EJS challenge solver:** Uses the bundled [yt-dlp/ejs](https://github.com/yt-dlp/ejs) AST solver via `YoutubeService.setJavaScriptRuntime(YoutubeJavaScriptRuntime)`.
 
 ## Usage
 
-CleanPipe Extractor is available at JitPack's Maven repo.
+### With a Sibling Checkout (Recommended for CleanPipe)
 
-If you're using Gradle, you could add CleanPipe Extractor as a dependency with the following steps:
+Clone `CleanPipeExtractor` next to your [CleanPipe](https://github.com/Cellulose-Type-C/CleanPipe) checkout:
 
-1. Add `maven { url 'https://jitpack.io' }` to the `repositories` in your `build.gradle`.
-2. Add `implementation 'com.github.Cellulose-Type-C:CleanPipeExtractor:INSERT_VERSION_HERE'` to the `dependencies` in your `build.gradle`. Replace `INSERT_VERSION_HERE` with the [latest release](https://github.com/Cellulose-Type-C/CleanPipeExtractor/releases/latest).
-3. YouTube streams need their JavaScript challenges solved, which needs a modern JavaScript engine (Rhino can not run the solver). Give it a `YoutubeJavaScriptRuntime` with `YoutubeService.setJavaScriptRuntime`, such as one built on QuickJS. Without one, only the streams which have no challenges can be used.
-
-> [!NOTE]
-> To use CleanPipe Extractor in Android projects with a `minSdk` below 33, [core library desugaring](https://developer.android.com/studio/write/java8-support#library-desugaring) with the `desugar_jdk_libs_nio` artifact is required.
-
-### Testing changes
-
-#### Maven Central
-
-CleanPipe Extractor's snapshots are available on Maven Central's snapshot repository. These versions
-are based on the commit's short hash (for e.g. `git rev-parse --short HEAD`) and are available for
-90 days since the date of publication/commit.
-
-```kotlin
-repositories {
-    maven(url = "https://central.sonatype.com/repository/maven-snapshots/")
-}
-
-dependencies {
-    implementation("org.cleanpipe:extractor:${LAST_COMMIT_SHORT_HASH}-SNAPSHOT")
-}
+```bash
+git clone https://github.com/Cellulose-Type-C/CleanPipe.git CleanPipe
+git clone https://github.com/Cellulose-Type-C/CleanPipeExtractor.git CleanPipeExtractor
 ```
 
-#### Local
+CleanPipe's `settings.gradle.kts` automatically picks up `../CleanPipeExtractor` via Gradle composite builds (`includeBuild`). You can also map it manually in another Gradle project:
 
-To test changes quickly you can build the library locally. A good approach would be to add something like the following to your `settings.gradle`:
-
-```groovy
-includeBuild('../CleanPipeExtractor') {
+```kotlin
+includeBuild("../CleanPipeExtractor") {
     dependencySubstitution {
-        substitute module('com.github.Cellulose-Type-C:CleanPipeExtractor') with project(':extractor')
+        substitute(module("org.cleanpipe:extractor")).using(project(":extractor"))
     }
 }
 ```
 
-Another approach would be to use the local Maven repository, here's a gist of how to use it:
+### Via JitPack or Local Maven
 
-1. Add `mavenLocal()` in your project `repositories` list (usually as the first entry to give priority above the others).
-2. It's _recommended_ that you change the `version` of this library (e.g. `LOCAL_SNAPSHOT`).
-3. Run gradle's `ìnstall` task to deploy this library to your local repository (using the wrapper, present in the root of this project: `./gradlew install`)
-4. Change the dependency version used in your project to match the one you chose in step 2 (`implementation 'com.github.Cellulose-Type-C:CleanPipeExtractor:LOCAL_SNAPSHOT'`)
+Add JitPack to your repositories and depend on a commit or tag from `Cellulose-Type-C/CleanPipeExtractor`:
 
+```kotlin
+repositories {
+    maven(url = "https://jitpack.io")
+}
 
-> [!TIP]
-> Tip for Android Studio users: After you make changes and run the `install` task, use the menu option `File → "Sync with File System"` to refresh the library in your project.
+dependencies {
+    implementation("com.github.Cellulose-Type-C:CleanPipeExtractor:<tag-or-commit>")
+}
+```
 
-## Supported site
+Or publish to your local Maven repository (`~/.m2` or `extractor/build/maven`):
 
-Only YouTube is supported. Its service ID remains `0`.
+```bash
+./gradlew :extractor:publishReleasePublicationToMavenLocal
+# or build local repo artifacts at extractor/build/maven:
+./gradlew :extractor:publishReleasePublicationToLocalRepository
+```
 
-Apps switching from the version with multiple services must remove references to the other
-services. Their service IDs, names, and URLs are no longer recognized, and saved items from those
-services cannot be opened with this library. The Java package names remain
-`org.cleanpipe.extractor`.
+### JavaScript Runtime & Android Desugaring
+
+* Pass a modern JavaScript runtime (such as QuickJS; Rhino is not supported) via `YoutubeService.setJavaScriptRuntime(...)` so stream `n`/signature challenges can be solved.
+* For Android apps with `minSdk < 33`, enable core library desugaring with `desugar_jdk_libs_nio`.
+
+## Building & Testing
+
+**Prerequisites:** JDK 21 (compiles Java 17 bytecode).
+
+```bash
+# Run Checkstyle and the offline mock test suite
+./gradlew check -Ddownloader=MOCK
+
+# Run live YouTube smoke tests (requires network access)
+./gradlew :extractor:test -Ddownloader=REAL -Djunit.tags=smoke
+```
 
 ## License
 
-[![GNU GPLv3 Image](https://www.gnu.org/graphics/gplv3-127x51.png)](https://www.gnu.org/licenses/gpl-3.0.en.html)  
+[![GNU GPLv3](https://www.gnu.org/graphics/gplv3-127x51.png)](https://www.gnu.org/licenses/gpl-3.0.en.html)
 
-CleanPipe Extractor is Free Software: You can use, study share and improve it at your
-will. Specifically you can redistribute and/or modify it under the terms of the
-[GNU General Public License](https://www.gnu.org/licenses/gpl.html) as
-published by the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.  
+CleanPipe Extractor is Free Software distributed under the [GNU General Public License v3 or later](LICENSE). Built on [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) and [yt-dlp/ejs](https://github.com/yt-dlp/ejs).
