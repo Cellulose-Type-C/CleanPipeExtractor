@@ -320,9 +320,17 @@ public final class YoutubeRemoteConfig {
         if (value == null) {
             return null;
         }
-        if (value instanceof Number number && number.doubleValue() == number.intValue()
-                && number.intValue() >= min && number.intValue() <= max) {
-            return number.intValue();
+        if (value instanceof Number number) {
+            final double asDouble = number.doubleValue();
+            // Must be a finite whole number that fits int, then in range. Comparing to intValue()
+            // alone truncates large/fractional values before the check.
+            if (Double.isFinite(asDouble) && asDouble == Math.floor(asDouble)
+                    && asDouble >= Integer.MIN_VALUE && asDouble <= Integer.MAX_VALUE) {
+                final int asInt = number.intValue();
+                if (asInt >= min && asInt <= max) {
+                    return asInt;
+                }
+            }
         }
         throw new ParsingException(describe(path, key) + " is not valid");
     }

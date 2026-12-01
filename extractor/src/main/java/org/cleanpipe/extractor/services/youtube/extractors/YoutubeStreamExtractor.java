@@ -344,19 +344,31 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         }
     }
 
-    private int getDurationFromFirstAdaptiveFormat(@Nonnull final List<JsonObject> streamingDatas)
+    private long getDurationFromFirstAdaptiveFormat(@Nonnull final List<JsonObject> streamingDatas)
             throws ParsingException {
         for (final JsonObject streamingData : streamingDatas) {
-            final JsonArray adaptiveFormats = streamingData.getArray(ADAPTIVE_FORMATS);
-            if (adaptiveFormats.isEmpty()) {
-                continue;
-            }
-
-            final String durationMs = adaptiveFormats.getObject(0)
-                    .getString("approxDurationMs");
-            try {
-                return Math.round(Long.parseLong(durationMs) / 1000f);
-            } catch (final NumberFormatException ignored) {
+            // Check both adaptive and muxed formats, not only adaptiveFormats[0]: the duration may
+            // live on a later entry, and Studio's muxed-only responses have no adaptiveFormats.
+            for (final String key : new String[]{ADAPTIVE_FORMATS, FORMATS}) {
+                final JsonArray formats = streamingData.getArray(key);
+                if (formats == null) {
+                    continue;
+                }
+                for (int i = 0; i < formats.size(); i++) {
+                    final JsonObject format = formats.getObject(i);
+                    if (format == null) {
+                        continue;
+                    }
+                    final String durationMs = format.getString("approxDurationMs");
+                    if (isNullOrEmpty(durationMs)) {
+                        continue;
+                    }
+                    try {
+                        // Integer math avoids float precision loss on long durations.
+                        return Math.round(Long.parseLong(durationMs) / 1000.0);
+                    } catch (final NumberFormatException ignored) {
+                    }
+                }
             }
         }
 
@@ -613,10 +625,15 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             subscriberCountText = getTextFromObject(videoOwnerRenderer
                 .getObject("subscriberCountText"));
         } else {
-            final String content = YoutubeParsingHelper.getFirstCollaborator(
-                videoOwnerRenderer.getObject("navigationEndpoint")
-            ).getObject("subtitle").getString("content");
-            subscriberCountText = content.split("•")[1];
+            // The collaborator or its subtitle may be missing/hidden; don't NPE on it, and the
+            // "•" delimiter is not guaranteed to be present.
+            final JsonObject collaborator = YoutubeParsingHelper.getFirstCollaborator(
+                    videoOwnerRenderer.getObject("navigationEndpoint"));
+            final String content = collaborator == null ? null
+                    : collaborator.getObject("subtitle").getString("content");
+            if (!isNullOrEmpty(content) && content.contains("•")) {
+                subscriberCountText = content.split("•")[1];
+            }
         }
 
         if (isNullOrEmpty(subscriberCountText)) {
@@ -641,11 +658,23 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         // Return HLS manifest of an Apple client first because on livestreams, the HLS manifest
         // returned has separated audio and video streams
         // Also, on videos, non-Apple clients don't have an HLS manifest URL in their player
-        // response
+        // response. The embedded streaming poToken applies to the manifest too, not just to the
+        // direct formats, so forward it here instead of always passing null.
+        final String poToken = clientStreamingData == null ? null
+                : clientStreamingData.getString(YoutubeStreamHelper.STREAMING_PO_TOKEN, null);
         return getManifestUrl(
                 "hls",
-                List.of(new Pair<>(clientStreamingData, null)),
+                List.of(new Pair<>(clientStreamingData, poToken)),
                 "");
+    }
+
+    @Nonnull
+    @Override
+    public String getDashMpdUrl() throws ParsingException {
+        assertPageFetched();
+        // findFailure() counts a DASH-only response as playable, so the URL must be exposed here;
+        // the base implementation would otherwise return "" and the collector would see no stream.
+        return getManifestUrl("dash", List.of(new Pair<>(clientStreamingData, null)), "");
     }
 
     @Nonnull
@@ -662,13 +691,18 @@ public class YoutubeStreamExtractor extends StreamExtractor {
                     continue;
                 }
 
-                // If poToken is not null, add it to manifest URL
-                if (streamingDataObj.getSecond() == null) {
-                    return manifestUrl + "?" + partToAppendToManifestUrlEnd;
-                } else {
-                    return manifestUrl + "?pot=" + streamingDataObj.getSecond() + "&"
-                            + partToAppendToManifestUrlEnd;
+                // If poToken is not null, add it to manifest URL. Join with the right separator
+                // (the manifest URL may already carry a query) and never leave a dangling "?"/"&".
+                final StringBuilder url = new StringBuilder(manifestUrl);
+                final char separator = manifestUrl.contains("?") ? '&' : '?';
+                if (streamingDataObj.getSecond() != null) {
+                    url.append(separator).append("pot=").append(streamingDataObj.getSecond());
                 }
+                if (!partToAppendToManifestUrlEnd.isEmpty()) {
+                    url.append(url.toString().contains("?") ? '&' : '?')
+                            .append(partToAppendToManifestUrlEnd);
+                }
+                return url.toString();
             }
         }
 
@@ -757,7 +791,11 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     }
 
     private void setStreamType() {
-        if (playerResponse.getObject(PLAYABILITY_STATUS).has("liveStreamability")) {
+        // videoDetails.isLive is the authoritative signal used by client selection;
+        // liveStreamability is a fallback. Without it, isLive=true without liveStreamability was
+        // misclassified as VOD, breaking delivery method, duration and live/post-live handling.
+        if (playerResponse.getObject(VIDEO_DETAILS).getBoolean("isLive", false)
+                || playerResponse.getObject(PLAYABILITY_STATUS).has("liveStreamability")) {
             streamType = StreamType.LIVE_STREAM;
         } else if (playerResponse.getObject(VIDEO_DETAILS)
                 .getBoolean("isPostLiveDvr", false)) {
@@ -1291,6 +1329,16 @@ public class YoutubeStreamExtractor extends StreamExtractor {
                 .filter(Objects::nonNull);
     }
 
+    /** Parses a DASH byte offset without overflowing int; out-of-range values become -1. */
+    private static int parseByteOffset(@Nonnull final String value) {
+        try {
+            final long parsed = Long.parseLong(value);
+            return parsed >= Integer.MIN_VALUE && parsed <= Integer.MAX_VALUE ? (int) parsed : -1;
+        } catch (final NumberFormatException e) {
+            return -1;
+        }
+    }
+
     private ItagInfo buildAndAddItagInfoToList(
             @Nonnull final String videoId,
             @Nonnull final JsonObject formatData,
@@ -1311,9 +1359,22 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             }
 
             final var cipher = Parser.compatParseMap(cipherString);
-            final String signature = YoutubeJavaScriptPlayerManager.deobfuscateSignature(videoId,
-                    cipher.getOrDefault("s", ""));
-            streamUrl = cipher.get("url") + "&" + cipher.get("sp") + "=" + signature;
+            final String baseUrl = cipher.get("url");
+            if (isNullOrEmpty(baseUrl)) {
+                return null;
+            }
+            final String obfuscatedSignature = cipher.get("s");
+            if (isNullOrEmpty(obfuscatedSignature)) {
+                // URL-only cipher: nothing to deobfuscate. Solving an empty signature would
+                // request a zero-length permutation and fail, discarding an otherwise valid stream.
+                streamUrl = baseUrl;
+            } else {
+                final String signature = YoutubeJavaScriptPlayerManager.deobfuscateSignature(
+                        videoId, obfuscatedSignature);
+                // sp defaults to "signature", matching yt-dlp; a missing sp must not yield &null=.
+                streamUrl = baseUrl + "&" + cipher.getOrDefault("sp", "signature")
+                        + "=" + signature;
+            }
         }
 
         // Decode the n parameter if it is present
@@ -1342,10 +1403,12 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         itagItem.setBitrate(formatData.getInt("bitrate"));
         itagItem.setWidth(formatData.getInt("width"));
         itagItem.setHeight(formatData.getInt("height"));
-        itagItem.setInitStart(Integer.parseInt(initRange.getString("start", "-1")));
-        itagItem.setInitEnd(Integer.parseInt(initRange.getString("end", "-1")));
-        itagItem.setIndexStart(Integer.parseInt(indexRange.getString("start", "-1")));
-        itagItem.setIndexEnd(Integer.parseInt(indexRange.getString("end", "-1")));
+        // Byte offsets can exceed Integer.MAX_VALUE on large media files. Parse as long and clamp
+        // rather than throwing NumberFormatException, which would abort the entire stream list.
+        itagItem.setInitStart(parseByteOffset(initRange.getString("start", "-1")));
+        itagItem.setInitEnd(parseByteOffset(initRange.getString("end", "-1")));
+        itagItem.setIndexStart(parseByteOffset(indexRange.getString("start", "-1")));
+        itagItem.setIndexEnd(parseByteOffset(indexRange.getString("end", "-1")));
         itagItem.setQuality(formatData.getString("quality"));
         itagItem.setCodec(codec);
         itagItem.setIsDrc(formatData.getBoolean("isDrc", false));
@@ -1595,7 +1658,10 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             }
 
             final StreamSegment segment = new StreamSegment(title, startTimeSeconds);
-            segment.setUrl(getUrl() + "?t=" + startTimeSeconds);
+            // The canonical URL already has "?v=<id>", so the timestamp must use "&", not a second
+            // "?". Join correctly whether or not a query string is already present.
+            final String separator = getUrl().contains("?") ? "&" : "?";
+            segment.setUrl(getUrl() + separator + "t=" + startTimeSeconds);
             if (segmentJson.has(THUMBNAIL)) {
                 final JsonArray previewsArray = segmentJson.getObject(THUMBNAIL)
                         .getArray(THUMBNAILS);

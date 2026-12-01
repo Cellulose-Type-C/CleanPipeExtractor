@@ -61,10 +61,13 @@ public final class YoutubeSafariHls {
         }
         final Map<String, String> solvedN = new HashMap<>();
         final String manifestUrl = solveUrl(videoId, originalUrl, solvedN);
-        final Response response = getDownloader().get(manifestUrl, Map.of(
-                "User-Agent", List.of(userAgent),
-                "Origin", List.of(YoutubeAuth.YOUTUBE_ORIGIN),
-                "Referer", List.of(YoutubeAuth.YOUTUBE_ORIGIN + "/")), localization);
+        // Match the account player request: retry transient network/server failures instead of
+        // abandoning Safari for Studio on a single reset keep-alive connection or a 5xx.
+        final Response response = YoutubeRetry.withRetry(() -> YoutubeRetry.checkServerError(
+                getDownloader().get(manifestUrl, Map.of(
+                        "User-Agent", List.of(userAgent),
+                        "Origin", List.of(YoutubeAuth.YOUTUBE_ORIGIN),
+                        "Referer", List.of(YoutubeAuth.YOUTUBE_ORIGIN + "/")), localization)));
         response.ensureSuccessResponseCode();
         final String baseUrl = response.latestUrl() == null || response.latestUrl().isEmpty()
                 ? manifestUrl : response.latestUrl();
@@ -107,7 +110,9 @@ public final class YoutubeSafariHls {
             }
             if (line.startsWith("#EXT-X-MEDIA:")) {
                 final Map<String, String> attrs = attributes(line.substring(line.indexOf(':') + 1));
-                if ("AUDIO".equalsIgnoreCase(attrs.get("TYPE")) && attrs.containsKey("URI")) {
+                // Any declared audio group means the rendition needs a separate audio track. Even
+                // without a URI the group is external audio, not a combined video+audio stream.
+                if ("AUDIO".equalsIgnoreCase(attrs.get("TYPE"))) {
                     final String groupId = attrs.get("GROUP-ID");
                     if (groupId != null) {
                         externalAudioGroups.add(groupId);
@@ -256,35 +261,60 @@ public final class YoutubeSafariHls {
             throw new ParsingException("Safari returned a malformed HLS address", e);
         }
         if (path != null) {
+            // Walk every /n/<challenge> segment and replace each using its real match position.
+            // indexOf(oldPart) could hit an earlier, already-solved occurrence and corrupt it,
+            // and only the first match was handled before, leaving later challenges unsolved.
             final Matcher matcher = PATH_N.matcher(path);
-            if (matcher.find() && !solvedN.containsValue(matcher.group(1))) {
+            final StringBuilder rebuilt = new StringBuilder(path.length());
+            int cursor = 0;
+            while (matcher.find()) {
                 final String challenge = matcher.group(1);
                 String answer = solvedN.get(challenge);
-                if (answer == null) {
-                    final String answerUrl = YoutubeJavaScriptPlayerManager
-                            .getUrlWithThrottlingParameterDeobfuscated(videoId,
-                                    "https://www.youtube.com/?n=" + challenge);
-                    final String deobfuscated = YoutubeThrottlingParameterUtils
-                            .getThrottlingParameterFromStreamingUrl(answerUrl);
-                    if (deobfuscated != null) {
-                        answer = deobfuscated;
-                    } else {
-                        final int idx = answerUrl.indexOf("?n=");
-                        answer = idx >= 0 ? answerUrl.substring(idx + 3) : null;
-                    }
+                if (answer == null && !solvedN.containsValue(challenge)) {
+                    answer = solvePathChallenge(videoId, challenge);
                     if (answer != null) {
                         solvedN.put(challenge, answer);
                     }
                 }
-                final String oldPart = matcher.group();
-                final int start = solved.indexOf(oldPart);
-                if (start >= 0 && answer != null) {
-                    solved = solved.substring(0, start) + "/n/" + answer
-                            + solved.substring(start + oldPart.length());
+                if (answer == null) {
+                    // Leave this segment untouched and keep scanning the others.
+                    continue;
+                }
+                rebuilt.append(path, cursor, matcher.start()).append("/n/").append(answer);
+                cursor = matcher.end();
+            }
+            if (cursor > 0) {
+                rebuilt.append(path, cursor, path.length());
+                final String newPath = rebuilt.toString();
+                if (!newPath.equals(path)) {
+                    // The raw path is a substring of the URL. Guard against a (theoretically
+                    // impossible) non-match so a malformed URL can never be mangled.
+                    final int pathStart = solved.indexOf(path);
+                    if (pathStart >= 0) {
+                        solved = solved.substring(0, pathStart) + newPath
+                                + solved.substring(pathStart + path.length());
+                    }
                 }
             }
         }
         return solved;
+    }
+
+    /** Solves one {@code /n/} path challenge via the JavaScript player, or returns null. */
+    @Nullable
+    private static String solvePathChallenge(@Nonnull final String videoId,
+                                             @Nonnull final String challenge)
+            throws ParsingException {
+        final String answerUrl = YoutubeJavaScriptPlayerManager
+                .getUrlWithThrottlingParameterDeobfuscated(videoId,
+                        "https://www.youtube.com/?n=" + challenge);
+        final String deobfuscated = YoutubeThrottlingParameterUtils
+                .getThrottlingParameterFromStreamingUrl(answerUrl);
+        if (deobfuscated != null) {
+            return deobfuscated;
+        }
+        final int idx = answerUrl.indexOf("?n=");
+        return idx >= 0 ? answerUrl.substring(idx + 3) : null;
     }
 
     /**

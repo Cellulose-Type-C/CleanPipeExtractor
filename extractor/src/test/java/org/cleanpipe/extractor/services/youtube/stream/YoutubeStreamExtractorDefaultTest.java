@@ -290,7 +290,7 @@ public class YoutubeStreamExtractorDefaultTest {
             final StreamSegment segment = extractor().getStreamSegments().get(0);
             assertEquals(0, segment.getStartTimeSeconds());
             assertEquals("Guten Abend", segment.getTitle());
-            assertEquals(BASE_URL + ID + "?t=0", segment.getUrl());
+            assertEquals(BASE_URL + ID + "&t=0", segment.getUrl());
             assertNotNull(segment.getPreviewUrl());
         }
 
@@ -299,7 +299,7 @@ public class YoutubeStreamExtractorDefaultTest {
             final StreamSegment segment = extractor().getStreamSegments().get(3);
             assertEquals(224, segment.getStartTimeSeconds());
             assertEquals("Pandemie dämpft Konjunkturprognose für 2021", segment.getTitle());
-            assertEquals(BASE_URL + ID + "?t=224", segment.getUrl());
+            assertEquals(BASE_URL + ID + "&t=224", segment.getUrl());
             assertNotNull(segment.getPreviewUrl());
         }
     }
@@ -352,7 +352,7 @@ public class YoutubeStreamExtractorDefaultTest {
             final StreamSegment segment = extractor().getStreamSegments().get(1);
             assertEquals(164, segment.getStartTimeSeconds());
             assertEquals("Was ist Vitamin D?", segment.getTitle());
-            assertEquals(BASE_URL + ID + "?t=164", segment.getUrl());
+            assertEquals(BASE_URL + ID + "&t=164", segment.getUrl());
             assertNotNull(segment.getPreviewUrl());
         }
 

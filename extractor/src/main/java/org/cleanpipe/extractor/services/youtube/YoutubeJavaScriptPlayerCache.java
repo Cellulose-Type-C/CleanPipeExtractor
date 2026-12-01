@@ -152,6 +152,8 @@ final class YoutubeJavaScriptPlayerCache {
     private final Object refreshMutex = new Object();
     /** Guarded by {@link #lock}. */
     private Player player;
+    /** Incremented by clearAll(); an in-flight fetch from an older generation is discarded. */
+    private long generation;
 
     /**
      * @param fetcher            gets the base JavaScript player, together with its address
@@ -225,6 +227,7 @@ final class YoutubeJavaScriptPlayerCache {
     void clearAll() {
         synchronized (lock) {
             player = null;
+            generation++;
         }
     }
 
@@ -255,15 +258,21 @@ final class YoutubeJavaScriptPlayerCache {
 
             final boolean hasPlayer;
             final String currentUrl;
+            final long fetchGeneration;
             synchronized (lock) {
                 hasPlayer = player != null;
                 currentUrl = player == null ? null : player.url;
+                fetchGeneration = generation;
             }
 
             if (!hasPlayer) {
                 // A failure is thrown, and a later call tries again
                 final YoutubeJavaScriptExtractor.PlayerFile fetched = fetcher.fetch(videoId);
                 synchronized (lock) {
+                    if (generation != fetchGeneration) {
+                        // clearAll() ran while fetching: do not resurrect the stale player.
+                        return current();
+                    }
                     player = new Player(fetched.url(), fetched.code(),
                             nanoClock.getAsLong() + timeToLiveNanos);
                     return player;
@@ -298,6 +307,10 @@ final class YoutubeJavaScriptPlayerCache {
             }
 
             synchronized (lock) {
+                if (generation != fetchGeneration) {
+                    // clearAll() ran while fetching: discard the stale result.
+                    return current();
+                }
                 player = new Player(fetched.url(), fetched.code(),
                         nanoClock.getAsLong() + timeToLiveNanos);
                 return player;

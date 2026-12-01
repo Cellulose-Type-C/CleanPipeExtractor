@@ -20,8 +20,6 @@ import org.w3c.dom.DOMException;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 
-import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 import javax.annotation.Nonnull;
@@ -123,38 +121,43 @@ public final class YoutubePostLiveStreamDvrDashManifestCreator {
             throw new CreationException("targetDurationSec value is <= 0: " + targetDurationSec);
         }
 
-        try {
-            // Try to avoid redirects when streaming the content by saving the latest URL we get
-            // from video servers.
-            final Response response = getInitializationResponse(realPostLiveStreamDvrStreamingUrl,
-                    itagItem, DeliveryType.LIVE);
-            realPostLiveStreamDvrStreamingUrl = response.latestUrl().replace(SQ_0, "")
-                    .replace(RN_0, "").replace(ALR_YES, "");
+        // Try to avoid redirects when streaming the content by saving the latest URL we get
+        // from video servers.
+        final Response response = getInitializationResponse(realPostLiveStreamDvrStreamingUrl,
+                itagItem, DeliveryType.LIVE);
+        realPostLiveStreamDvrStreamingUrl = response.latestUrl().replace(SQ_0, "")
+                .replace(RN_0, "").replace(ALR_YES, "");
 
-            final int responseCode = response.responseCode();
-            if (responseCode != 200) {
-                throw new CreationException(
-                        "Could not get the initialization sequence: response code " + responseCode);
-            }
-
-            final Map<String, List<String>> responseHeaders = response.responseHeaders();
-            streamDurationString = responseHeaders.get("X-Head-Time-Millis").get(0);
-            segmentCount = responseHeaders.get("X-Head-Seqnum").get(0);
-        } catch (final IndexOutOfBoundsException e) {
+        final int responseCode = response.responseCode();
+        if (responseCode != 200) {
             throw new CreationException(
-                    "Could not get the value of the X-Head-Time-Millis or the X-Head-Seqnum header",
-                    e);
+                    "Could not get the initialization sequence: response code " + responseCode);
         }
+
+        // Use the case-insensitive header lookup, which also returns null instead of throwing
+        // when the server omits a header (a missing list entry is not an IndexOutOfBounds).
+        streamDurationString = response.getHeader("X-Head-Time-Millis");
+        segmentCount = response.getHeader("X-Head-Seqnum");
 
         if (isNullOrEmpty(segmentCount)) {
             throw new CreationException("Could not get the number of segments");
         }
 
+        if (isNullOrEmpty(streamDurationString) && durationSecondsFallback <= 0) {
+            throw new CreationException("Could not get the value of the X-Head-Time-Millis "
+                    + "or the X-Head-Seqnum header");
+        }
+
         long streamDuration;
         try {
+            // X-Head-Time-Millis is already in milliseconds. Only the fallback is in seconds and
+            // must be converted, otherwise the manifest duration is ~1000x too short.
             streamDuration = Long.parseLong(streamDurationString);
+            if (streamDuration <= 0) {
+                throw new NumberFormatException("non-positive X-Head-Time-Millis");
+            }
         } catch (final NumberFormatException e) {
-            streamDuration = durationSecondsFallback;
+            streamDuration = Math.multiplyExact(Math.max(0L, durationSecondsFallback), 1000L);
         }
 
         final Document doc = generateDocumentAndDoCommonElementsGeneration(itagItem,

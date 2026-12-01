@@ -86,15 +86,26 @@ final class YoutubeVisitorDataCache {
         final Slot slot = slots.computeIfAbsent(key, k -> new Slot());
         synchronized (slot) {
             final long now = nanoClock.getAsLong();
-            if (slot.value != null && now - slot.fetchedAtNanos < timeToLiveNanos) {
+            final boolean hasValue = slot.value != null;
+            if (hasValue && now - slot.fetchedAtNanos < timeToLiveNanos) {
                 return new Lookup(slot.value, false);
             }
 
-            final String fetched = Objects.requireNonNull(fetcher.fetch());
-            slot.value = fetched;
-            // Measure the age from the end of the request, so that a slow one does not shorten it
-            slot.fetchedAtNanos = nanoClock.getAsLong();
-            return new Lookup(fetched, true);
+            try {
+                final String fetched = Objects.requireNonNull(fetcher.fetch());
+                slot.value = fetched;
+                // Measure age from the end of the request, so a slow one does not shorten it
+                slot.fetchedAtNanos = nanoClock.getAsLong();
+                return new Lookup(fetched, true);
+            } catch (final IOException | ExtractionException e) {
+                if (hasValue) {
+                    // An expired-but-previously-valid identity is better than failing playback for
+                    // a transient /visitor_id error. Keep it (stale, not fresh); a rejected value
+                    // is still dropped by invalidate(), so it cannot persist past a real refusal.
+                    return new Lookup(slot.value, false);
+                }
+                throw e;
+            }
         }
     }
 

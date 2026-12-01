@@ -397,9 +397,10 @@ public final class YoutubeDashManifestCreatorsUtils {
             }
 
             if (itagItem.itagType == ItagItem.ItagType.AUDIO && itagItem.getSampleRate() > 0) {
-                final Attr audioSamplingRateAttribute = doc.createAttribute(
-                        "audioSamplingRate");
-                audioSamplingRateAttribute.setValue(String.valueOf(itagItem.getSampleRate()));
+                // The attribute was created but never attached, so audioSamplingRate was silently
+                // dropped from every audio manifest.
+                setAttribute(representationElement, doc, "audioSamplingRate",
+                        String.valueOf(itagItem.getSampleRate()));
             }
 
             adaptationSetElement.appendChild(representationElement);

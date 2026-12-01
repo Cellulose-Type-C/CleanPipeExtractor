@@ -746,15 +746,27 @@ public final class YoutubeStreamHelper {
             final Failure failure = findFailure(client, clientResponse.judged(), videoId);
             YoutubeDiagnostics.log(() -> describe(client, response, failure));
             if (failure == null) {
-                health.recordSuccess(client);
-                // Now that a client is known to work, the ones which failed before it are the
-                // ones which are at fault. If all fail it is more likely the video.
-                failedClients.forEach(health::recordFailure);
-
                 if (!client.areMuxedFormatsUsable()) {
                     response.getObject(STREAMING_DATA).remove(FORMATS);
                 }
-                return new PlayerResult(client, response, cpn, null);
+                // Revalidate after dropping the unusable muxed formats: a client which had only
+                // those (e.g. ANDROID_VR) would otherwise be declared a success with zero streams,
+                // stopping the chain and preventing the Safari/Studio fallback.
+                final Failure afterFiltering = findFailure(client, response, videoId);
+                if (afterFiltering == null) {
+                    health.recordSuccess(client);
+                    // Now that a client is known to work, the ones which failed before it are the
+                    // ones which are at fault. If all fail it is more likely the video.
+                    failedClients.forEach(health::recordFailure);
+                    return new PlayerResult(client, response, cpn, null);
+                }
+                final PlayerResult filtered = new PlayerResult(client, response, cpn,
+                        afterFiltering.exception());
+                if (firstResult == null) {
+                    firstResult = filtered;
+                }
+                failedClients.add(client);
+                continue;
             }
 
             final PlayerResult result = new PlayerResult(client, response, cpn,
@@ -1056,7 +1068,9 @@ public final class YoutubeStreamHelper {
 
     private static boolean isPlayabilityStatusOk(@Nonnull final JsonObject playerResponse) {
         final String status = playerResponse.getObject(PLAYABILITY_STATUS).getString("status");
-        return status == null || status.equalsIgnoreCase("ok");
+        // A missing status is not OK: treating it as such skips the English judgment request, and
+        // findFailure() would later report a client-level refusal without the precise reason.
+        return status != null && status.equalsIgnoreCase("ok");
     }
 
     @Nonnull

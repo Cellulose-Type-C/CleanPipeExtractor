@@ -65,8 +65,11 @@ final class YoutubeAuth {
     private static volatile LongSupplier nanoClock = System::nanoTime;
     private static volatile LongSupplier epochSecondsClock =
             () -> System.currentTimeMillis() / 1000;
-    private static final AtomicLong LAST_REJECTION_NOTIFICATION_NANOS = new AtomicLong();
-    private static volatile boolean rejectionEverNotified;
+    // Sentinel meaning "never notified", so the first rejection always notifies, regardless of
+    // how long the process has been running (0 would look like "30s ago" once nanoTime passes it).
+    private static final long REJECTION_NOT_NOTIFIED = Long.MIN_VALUE;
+    private static final AtomicLong LAST_REJECTION_NOTIFICATION_NANOS =
+            new AtomicLong(REJECTION_NOT_NOTIFIED);
 
     private YoutubeAuth() {
     }
@@ -96,7 +99,7 @@ final class YoutubeAuth {
     static void resetClocks() {
         nanoClock = System::nanoTime;
         epochSecondsClock = () -> System.currentTimeMillis() / 1000;
-        rejectionEverNotified = false;
+        LAST_REJECTION_NOTIFICATION_NANOS.set(REJECTION_NOT_NOTIFIED);
     }
 
     /**
@@ -145,11 +148,14 @@ final class YoutubeAuth {
      */
     @Nullable
     static String getOnBehalfOfUser() {
-        if (!isSignedIn()) {
+        final YoutubeAuthProvider current = provider;
+        // The null check both guards a cleared provider and keeps the "nobody is signed in" case
+        // from exposing a brand account. No second static read, so no cross-call NPE.
+        if (current == null || getValidCookies().isEmpty()) {
             return null;
         }
         try {
-            final String id = provider.getOnBehalfOfUser();
+            final String id = current.getOnBehalfOfUser();
             return id == null || !COOKIE_VALUE.matcher(id).matches() || id.isEmpty() ? null : id;
         } catch (final RuntimeException e) {
             return null;
@@ -178,11 +184,14 @@ final class YoutubeAuth {
             return headers;
         }
 
-        final YoutubeAuthProvider current = provider;
+        // The provider may be replaced or cleared between calls; never dereference null here.
         int authUser = 0;
         String onBehalfOfUser = null;
         try {
-            authUser = Math.max(0, current.getAuthUser());
+            final YoutubeAuthProvider current = provider;
+            if (current != null) {
+                authUser = Math.max(0, current.getAuthUser());
+            }
             onBehalfOfUser = getOnBehalfOfUser();
         } catch (final RuntimeException ignored) {
             // The account is used without these
@@ -377,16 +386,19 @@ final class YoutubeAuth {
             return;
         }
 
-        // Many requests are made at once, and one notification is enough
+        // Many requests are made at once, and one notification is enough. A CAS from the sentinel
+        // wins the first notification; a CAS within the interval only wins once it has elapsed.
         final long now = nanoClock.getAsLong();
-        final long last = LAST_REJECTION_NOTIFICATION_NANOS.get();
-        if (rejectionEverNotified && now - last < REJECTION_NOTIFICATION_INTERVAL_NANOS) {
-            return;
+        while (true) {
+            final long last = LAST_REJECTION_NOTIFICATION_NANOS.get();
+            if (last != REJECTION_NOT_NOTIFIED
+                    && now - last < REJECTION_NOTIFICATION_INTERVAL_NANOS) {
+                return;
+            }
+            if (LAST_REJECTION_NOTIFICATION_NANOS.compareAndSet(last, now)) {
+                break;
+            }
         }
-        if (!LAST_REJECTION_NOTIFICATION_NANOS.compareAndSet(last, now)) {
-            return;
-        }
-        rejectionEverNotified = true;
         try {
             current.onSessionRejected();
         } catch (final RuntimeException ignored) {
