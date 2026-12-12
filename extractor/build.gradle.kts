@@ -207,5 +207,7 @@ publishing {
 signing {
     setRequired(shouldSignCIRelease)
     useInMemoryPgpKeys(ciSigningKey, ciSigningPassword)
-    sign(publishing.publications["snapshot"])
+    // Both publications are signed when a key is configured; a manual publish without
+    // one stays unsigned (and CI only ever publishes the snapshot, with a key).
+    sign(publishing.publications["snapshot"], publishing.publications["release"])
 }

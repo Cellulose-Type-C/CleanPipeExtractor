@@ -12,6 +12,7 @@ import org.cleanpipe.extractor.utils.Parser;
 import javax.annotation.Nonnull;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
@@ -36,6 +37,7 @@ final class YoutubeJavaScriptExtractor {
             "player\\\\/([a-z0-9]{8})\\\\/");
     private static final Pattern EMBEDDED_WATCH_PAGE_JS_BASE_PLAYER_URL_PATTERN = Pattern.compile(
             "\"jsUrl\":\"(/s/player/[A-Za-z0-9]+/player_ias\\.vflset/[A-Za-z_-]+/base\\.js)\"");
+    private static final Pattern SAFE_VIDEO_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{0,64}$");
 
     private YoutubeJavaScriptExtractor() {
     }
@@ -114,14 +116,33 @@ final class YoutubeJavaScriptExtractor {
             url = extractJavaScriptUrlWithEmbedWatchPage(videoId);
         }
         final String playerJsUrl = cleanJavaScriptUrl(url);
+        validateTrustedPlayerUrl(playerJsUrl);
+        return playerJsUrl;
+    }
+
+    private static void validateTrustedPlayerUrl(@Nonnull final String playerJsUrl)
+            throws ParsingException {
+        final URL parsed;
         try {
-            // Assert that the URL we extracted and built is valid
-            new URL(playerJsUrl);
+            parsed = new URL(playerJsUrl);
         } catch (final MalformedURLException exception) {
             throw new ParsingException("The extracted and built JavaScript URL is invalid",
                     exception);
         }
-        return playerJsUrl;
+        final String protocol = parsed.getProtocol() == null
+                ? ""
+                : parsed.getProtocol().toLowerCase(Locale.ROOT);
+        final String host = parsed.getHost() == null
+                ? ""
+                : parsed.getHost().toLowerCase(Locale.ROOT);
+        final boolean trustedHost = "youtube.com".equals(host)
+                || host.endsWith(".youtube.com")
+                || "ytimg.com".equals(host)
+                || host.endsWith(".ytimg.com");
+        if (!"https".equals(protocol) || !trustedHost || parsed.getUserInfo() != null) {
+            throw new ParsingException(
+                    "Rejected JavaScript player URL outside YouTube HTTPS origins");
+        }
     }
 
     @Nonnull
@@ -150,6 +171,9 @@ final class YoutubeJavaScriptExtractor {
     @Nonnull
     static String extractJavaScriptUrlWithEmbedWatchPage(@Nonnull final String videoId)
             throws ParsingException {
+        if (!SAFE_VIDEO_ID_PATTERN.matcher(videoId).matches()) {
+            throw new ParsingException("Invalid video ID for embed page lookup");
+        }
         final String embedUrl;
         final String embedPageContent;
         try {
@@ -163,8 +187,7 @@ final class YoutubeJavaScriptExtractor {
 
         // Parse HTML response with jsoup and look at script elements first
         final Document doc = Jsoup.parse(embedPageContent);
-        final Elements elems = doc.select("script")
-                .attr("name", "player/base");
+        final Elements elems = doc.select("script[src]");
         for (final Element elem : elems) {
             // Script URLs should be relative and not absolute
             final String playerUrl = elem.attr("src");

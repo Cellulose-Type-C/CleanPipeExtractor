@@ -269,8 +269,9 @@ class YoutubeAccountChainTest {
         YoutubeStreamHelper.clearVisitorDataCache();
         YoutubeStreamHelper.clearClientHealth();
         YoutubeRemoteConfig.reset();
+        SignedRemoteConfig.installTestKey();
         // The existing cases exercise Studio specifically. Safari has its own cases below.
-        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":0,\"player\":"
+        SignedRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":0,\"player\":"
                 + "{\"accountChain\":[\"WEB_CREATOR\"]}}");
         YoutubeSafariHls.clearPlaybackFailures();
         YoutubeStreamHelper.setPoTokenProvider(null);
@@ -293,6 +294,7 @@ class YoutubeAccountChainTest {
         YoutubeJavaScriptPlayerManager.setJavaScriptRuntime(null);
         YoutubeJavaScriptPlayerManager.clearAllCaches();
         YoutubeRemoteConfig.reset();
+        SignedRemoteConfig.uninstallTestKey();
         YoutubeStreamHelper.clearClientHealth();
         YoutubeDiagnostics.setListener(null);
     }
@@ -941,7 +943,7 @@ class YoutubeAccountChainTest {
 
     @Test
     void remoteConfigCanSwitchTheAccountClientOff() throws Exception {
-        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
+        SignedRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
                 + "{\"accountChain\":[]}}");
 
         final PlayerResult result = fetch();
@@ -972,7 +974,7 @@ class YoutubeAccountChainTest {
 
     @Test
     void remoteConfigVersionIsUsedWhenThePageOfTheClientGivesNone() throws Exception {
-        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":{\"clients\":"
+        SignedRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":{\"clients\":"
                 + "{\"WEB_CREATOR\":{\"clientVersion\":\"1.20270101.00.00\"}},"
                 + "\"accountChain\":[\"WEB_CREATOR\"]}}");
         youtube.studioPage = "<html>no configuration</html>";
@@ -988,7 +990,7 @@ class YoutubeAccountChainTest {
 
     @Test
     void anonymousChainOfARemoteConfigNeverHasTheAccountClient() throws Exception {
-        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
+        SignedRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
                 + "{\"chain\":[\"WEB_CREATOR\",\"IOS\"]}}");
 
         assertEquals(List.of(YoutubePlayerClient.IOS), YoutubePlayerClient.getChain());

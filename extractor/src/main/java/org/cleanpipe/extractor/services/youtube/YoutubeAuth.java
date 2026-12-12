@@ -163,6 +163,21 @@ final class YoutubeAuth {
     }
 
     /**
+     * Whether a server-derived value may go into a header as-is. Session ids and visitor
+     * data come from page JSON; without this check a value containing CR/LF or similar
+     * would be header injection in downloaders that do not validate (the app's OkHttp
+     * downloader rejects such values, which would only fail the request).
+     */
+    static boolean isSafeHeaderValue(@Nullable final String value) {
+        return value != null && COOKIE_VALUE.matcher(value).matches();
+    }
+
+    /** Whether [origin] is one of the origins account credentials may be sent to. */
+    private static boolean isAccountOrigin(@Nonnull final String origin) {
+        return YOUTUBE_ORIGIN.equals(origin) || YOUTUBE_MUSIC_ORIGIN.equals(origin);
+    }
+
+    /**
      * Adds the account to the headers of a request to a page of YouTube.
      *
      * @param headers the headers of the request, which are not changed
@@ -174,6 +189,11 @@ final class YoutubeAuth {
     @Nonnull
     static Map<String, List<String>> addAccount(@Nonnull final Map<String, List<String>> headers,
                                                 @Nonnull final String origin) {
+        if (!isAccountOrigin(origin)) {
+            // The account headers are credentials; this library enforces here, not just
+            // by caller convention, that they only ever go to YouTube's own origins.
+            return headers;
+        }
         final Map<String, String> cookies = getValidCookies();
         if (cookies.isEmpty()) {
             return headers;
@@ -224,6 +244,9 @@ final class YoutubeAuth {
     static Map<String, List<String>> addAccount(@Nonnull final Map<String, List<String>> headers,
                                                 @Nonnull final String origin,
                                                 @Nonnull final YoutubeAccountSession session) {
+        if (!isAccountOrigin(origin)) {
+            return headers;
+        }
         final Map<String, String> cookies = getValidCookies();
         if (cookies.isEmpty()) {
             return headers;
@@ -235,8 +258,14 @@ final class YoutubeAuth {
         }
 
         // The cookies of the visitor which the page gave go with its visitor data, and those of
-        // the account win over them
-        final Map<String, String> allCookies = new LinkedHashMap<>(session.browserCookies());
+        // the account win over them. Their values are server-controlled, so only well-formed
+        // ones are forwarded into the Cookie header.
+        final Map<String, String> allCookies = new LinkedHashMap<>();
+        session.browserCookies().forEach((name, value) -> {
+            if (isSafeHeaderValue(value)) {
+                allCookies.put(name, value);
+            }
+        });
         allCookies.putAll(cookies);
 
         final Map<String, List<String>> result = new HashMap<>(headers);
@@ -244,7 +273,7 @@ final class YoutubeAuth {
         result.put("Authorization", List.of(authorization));
         result.put("X-Origin", List.of(origin));
         result.put("Origin", List.of(origin));
-        if (session.delegatedSessionId() != null) {
+        if (isSafeHeaderValue(session.delegatedSessionId())) {
             result.put("X-Goog-PageId", List.of(session.delegatedSessionId()));
         }
         if (session.delegatedSessionId() != null || session.sessionIndex() != null) {

@@ -373,8 +373,10 @@ public class YoutubeService extends StreamingService {
      * the one in use
      * @throws ParsingException if the document is not valid, in which case nothing changes
      */
-    public boolean applyRemoteConfig(@Nonnull final String json) throws ParsingException {
-        return YoutubeRemoteConfig.apply(json);
+    public boolean applyRemoteConfig(@Nonnull final String json,
+                                     @Nullable final String signatureBase64)
+            throws ParsingException {
+        return YoutubeRemoteConfig.apply(json, signatureBase64);
     }
 
     /**

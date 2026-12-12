@@ -136,6 +136,7 @@ class YoutubePlayerClientChainTest {
         YoutubeStreamHelper.clearVisitorDataCache();
         YoutubeStreamHelper.clearClientHealth();
         YoutubeRemoteConfig.reset();
+        SignedRemoteConfig.installTestKey();
         health = new YoutubePlayerClientHealth(1, Duration.ofMinutes(10),
                 new AtomicLong()::get);
     }
@@ -390,13 +391,14 @@ class YoutubePlayerClientChainTest {
     @AfterEach
     void resetRemoteConfig() {
         YoutubeRemoteConfig.reset();
+        SignedRemoteConfig.uninstallTestKey();
         YoutubeStreamHelper.clearClientHealth();
     }
 
     @Test
     void remoteConfigChangesWhichClientsAreUsedAndInWhichOrder() throws Exception {
         scriptAll(ok());
-        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
+        SignedRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
                 + "{\"chain\":[\"ANDROID\",\"IOS\"]}}");
 
         final PlayerResult result = YoutubeStreamHelper.getPlayerResponse(
@@ -409,7 +411,7 @@ class YoutubePlayerClientChainTest {
     @Test
     void clientWhichTheRemoteConfigDoesNotListIsNeverAsked() throws Exception {
         scriptAll(botCheck());
-        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
+        SignedRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
                 + "{\"chain\":[\"IOS\",\"ANDROID\"]}}");
 
         final PlayerResult result = YoutubeStreamHelper.getPlayerResponse(
@@ -422,7 +424,7 @@ class YoutubePlayerClientChainTest {
     @Test
     void remoteConfigVersionAndUserAgentAreSentToYouTube() throws Exception {
         scriptAll(ok());
-        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
+        SignedRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"player\":"
                 + "{\"clients\":{\"VISIONOS\":{\"clientVersion\":\"1.09\","
                 + "\"userAgent\":\"Custom/1.09\"}}}}");
 
@@ -459,7 +461,7 @@ class YoutubePlayerClientChainTest {
                 ContentCountry.DEFAULT, Localization.DEFAULT, VIDEO_ID).client());
         assertEquals(List.of("IOS"), youtube.playerRequests);
 
-        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1}");
+        SignedRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1}");
         youtube.playerRequests.clear();
         YoutubeStreamHelper.getPlayerResponse(ContentCountry.DEFAULT, Localization.DEFAULT,
                 VIDEO_ID);

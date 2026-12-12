@@ -42,6 +42,21 @@ class YoutubeRemoteConfigFileTest {
         assertTrue(YoutubeRemoteConfig.parse(readFile()).getRevision() >= 1);
     }
 
+    private static String readSignature() throws Exception {
+        Path path = Path.of("..", "remote-config", "youtube.json.sig");
+        if (!Files.exists(path)) {
+            path = Path.of("remote-config", "youtube.json.sig");
+        }
+        return Files.readString(path, StandardCharsets.UTF_8).trim();
+    }
+
+    @Test
+    void fileSignatureIsValid() throws Exception {
+        // The published signature must match the embedded trusted key, or applications
+        // will (rightly) refuse this very file.
+        assertTrue(YoutubeRemoteConfig.apply(readFile(), readSignature()));
+    }
+
     @Test
     void fileDescribesEveryClientAndTheChain() throws Exception {
         final JsonObject player = JsonParser.object().from(readFile()).getObject("player");
@@ -69,7 +84,7 @@ class YoutubeRemoteConfigFileTest {
         final List<YoutubePlayerClient> chainBefore = YoutubePlayerClient.getChain();
         final List<String> userAgentsBefore = userAgents();
 
-        assertTrue(YoutubeRemoteConfig.apply(readFile()));
+        assertTrue(YoutubeRemoteConfig.apply(readFile(), readSignature()));
 
         assertEquals(before, profiles());
         assertEquals(chainBefore, YoutubePlayerClient.getChain());

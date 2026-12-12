@@ -25,8 +25,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.gradle/caches
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle') }}
-          restore-keys: ${{ runner.os }}-gradle
+          key: ${{ runner.os }}-gradle-privileged-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'settings.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-privileged
 
       - name: Build JavaDocs
         run: ./gradlew aggregatedJavadocs

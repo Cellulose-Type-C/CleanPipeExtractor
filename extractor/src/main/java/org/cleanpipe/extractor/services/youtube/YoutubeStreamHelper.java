@@ -616,7 +616,9 @@ public final class YoutubeStreamHelper {
         final Map<String, List<String>> headers = new HashMap<>();
         headers.put("X-YouTube-Client-Name", List.of(clientNameHeader));
         headers.put("X-YouTube-Client-Version", List.of(clientVersionHeader));
-        headers.put("X-Goog-Visitor-Id", List.of(session.visitorData()));
+        if (YoutubeAuth.isSafeHeaderValue(session.visitorData())) {
+            headers.put("X-Goog-Visitor-Id", List.of(session.visitorData()));
+        }
         headers.put("User-Agent", List.of(userAgent));
         headers.put("Cookie", List.of(generateConsentCookie()));
         final Map<String, List<String>> accountHeaders = YoutubeAuth.addAccount(headers,

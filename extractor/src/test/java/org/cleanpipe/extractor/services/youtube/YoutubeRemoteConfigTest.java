@@ -18,9 +18,15 @@ import java.util.List;
 class YoutubeRemoteConfigTest {
 
     @BeforeEach
-    @AfterEach
-    void reset() {
+    void setUp() {
+        SignedRemoteConfig.installTestKey();
         YoutubeRemoteConfig.reset();
+    }
+
+    @AfterEach
+    void tearDown() {
+        YoutubeRemoteConfig.reset();
+        SignedRemoteConfig.uninstallTestKey();
     }
 
     private static String document(final int revision, final String player) {
@@ -42,7 +48,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void minimalDocumentIsValidAndChangesNothing() throws Exception {
-        assertTrue(YoutubeRemoteConfig.apply(document(0, null)));
+        assertTrue(SignedRemoteConfig.apply(document(0, null)));
 
         assertEquals(0, YoutubeRemoteConfig.getAppliedRevision());
         assertEquals(YoutubePlayerClient.DEFAULT_CHAIN, YoutubePlayerClient.getChain());
@@ -52,7 +58,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void clientVersionIsReplacedInTheRequestAndTheUserAgent() throws Exception {
-        YoutubeRemoteConfig.apply(document(1, client("IOS",
+        SignedRemoteConfig.apply(document(1, client("IOS",
                 "{\"clientVersion\":\"21.0.1\"}")));
 
         assertEquals("21.0.1", YoutubePlayerClient.IOS.createRequestInfo().clientInfo
@@ -63,7 +69,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void otherClientsAreNotAffected() throws Exception {
-        YoutubeRemoteConfig.apply(document(1, client("IOS", "{\"clientVersion\":\"21.0.1\"}")));
+        SignedRemoteConfig.apply(document(1, client("IOS", "{\"clientVersion\":\"21.0.1\"}")));
 
         assertEquals("1.65.10", YoutubePlayerClient.ANDROID_VR.createRequestInfo().clientInfo
                 .clientVersion);
@@ -73,7 +79,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void deviceAndSystemAreReplacedAndBuildTheUserAgent() throws Exception {
-        YoutubeRemoteConfig.apply(document(1, client("IOS",
+        SignedRemoteConfig.apply(document(1, client("IOS",
                 "{\"deviceModel\":\"iPhone17,1\",\"osVersion\":\"19.0.1.23A355\"}")));
 
         final InnertubeClientRequestInfo info = YoutubePlayerClient.IOS.createRequestInfo();
@@ -85,7 +91,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void visionOsUserAgentFollowsTheVersionToo() throws Exception {
-        YoutubeRemoteConfig.apply(document(1, client("VISIONOS",
+        SignedRemoteConfig.apply(document(1, client("VISIONOS",
                 "{\"clientVersion\":\"1.05\",\"osVersion\":\"26.7.1.23P1\"}")));
 
         assertEquals("com.google.visionos.youtube/1.05(RealityDevice17,1; U; CPU visionOS 26_7_1 "
@@ -96,7 +102,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void androidValuesAreReplaced() throws Exception {
-        YoutubeRemoteConfig.apply(document(1, client("ANDROID",
+        SignedRemoteConfig.apply(document(1, client("ANDROID",
                 "{\"clientVersion\":\"21.1.2\",\"osVersion\":\"14\",\"androidSdkVersion\":34}")));
 
         final InnertubeClientRequestInfo info = YoutubePlayerClient.ANDROID.createRequestInfo();
@@ -109,7 +115,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void userAgentIsUsedAsItIs() throws Exception {
-        YoutubeRemoteConfig.apply(document(1, client("ANDROID_VR",
+        SignedRemoteConfig.apply(document(1, client("ANDROID_VR",
                 "{\"clientVersion\":\"1.70.0\",\"userAgent\":\"Custom/1.0 (Test; 1)\"}")));
 
         assertEquals("Custom/1.0 (Test; 1)", YoutubePlayerClient.ANDROID_VR.getUserAgent(null));
@@ -122,7 +128,7 @@ class YoutubeRemoteConfigTest {
         assertFalse(YoutubePlayerClient.ANDROID_VR.areMuxedFormatsUsable());
         assertTrue(YoutubePlayerClient.IOS.areMuxedFormatsUsable());
 
-        YoutubeRemoteConfig.apply(document(1, "{\"clients\":{\"ANDROID_VR\":"
+        SignedRemoteConfig.apply(document(1, "{\"clients\":{\"ANDROID_VR\":"
                 + "{\"muxedFormats\":true},\"IOS\":{\"muxedFormats\":false}}}"));
 
         assertTrue(YoutubePlayerClient.ANDROID_VR.areMuxedFormatsUsable());
@@ -131,7 +137,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void nullValuesAreNotSet() throws Exception {
-        YoutubeRemoteConfig.apply(document(1, client("IOS",
+        SignedRemoteConfig.apply(document(1, client("IOS",
                 "{\"clientVersion\":null,\"userAgent\":null}")));
 
         assertEquals("20.10.4", YoutubePlayerClient.IOS.createRequestInfo().clientInfo
@@ -140,7 +146,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void unknownFieldsAndClientsAreIgnored() throws Exception {
-        YoutubeRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"future\":{\"a\":[1]},"
+        SignedRemoteConfig.apply("{\"schemaVersion\":1,\"revision\":1,\"future\":{\"a\":[1]},"
                 + "\"player\":{\"extra\":1,\"clients\":{\"TV\":{\"clientVersion\":\"1\"},"
                 + "\"IOS\":{\"clientVersion\":\"21.0.1\",\"other\":true}}}}");
 
@@ -152,7 +158,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void chainSetsWhichClientsAreUsedAndInWhichOrder() throws Exception {
-        YoutubeRemoteConfig.apply(document(1, "{\"chain\":[\"ANDROID\",\"IOS\"]}"));
+        SignedRemoteConfig.apply(document(1, "{\"chain\":[\"ANDROID\",\"IOS\"]}"));
 
         assertEquals(List.of(YoutubePlayerClient.ANDROID, YoutubePlayerClient.IOS),
                 YoutubePlayerClient.getChain());
@@ -160,7 +166,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void chainIgnoresUnknownNamesAndDuplicates() throws Exception {
-        YoutubeRemoteConfig.apply(document(1,
+        SignedRemoteConfig.apply(document(1,
                 "{\"chain\":[\"TVHTML5\",\"IOS\",\"IOS\",\"VISIONOS\"]}"));
 
         assertEquals(List.of(YoutubePlayerClient.IOS, YoutubePlayerClient.VISIONOS),
@@ -170,9 +176,9 @@ class YoutubeRemoteConfigTest {
     @Test
     void chainWithoutAKnownClientIsRejected() {
         assertThrows(ParsingException.class,
-                () -> YoutubeRemoteConfig.apply(document(1, "{\"chain\":[\"TVHTML5\"]}")));
+                () -> SignedRemoteConfig.apply(document(1, "{\"chain\":[\"TVHTML5\"]}")));
         assertThrows(ParsingException.class,
-                () -> YoutubeRemoteConfig.apply(document(1, "{\"chain\":[]}")));
+                () -> SignedRemoteConfig.apply(document(1, "{\"chain\":[]}")));
         assertEquals(-1, YoutubeRemoteConfig.getAppliedRevision());
     }
 
@@ -181,12 +187,12 @@ class YoutubeRemoteConfigTest {
             "{\"chain\":[null]}", "{\"chain\":{}}"})
     void malformedChainIsRejected(final String player) {
         assertThrows(ParsingException.class,
-                () -> YoutubeRemoteConfig.apply(document(1, player)));
+                () -> SignedRemoteConfig.apply(document(1, player)));
     }
 
     @Test
     void documentWithoutAChainUsesTheBuiltInOne() throws Exception {
-        YoutubeRemoteConfig.apply(document(1, client("IOS", "{}")));
+        SignedRemoteConfig.apply(document(1, client("IOS", "{}")));
 
         assertEquals(YoutubePlayerClient.DEFAULT_CHAIN, YoutubePlayerClient.getChain());
     }
@@ -195,10 +201,10 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void newerRevisionReplacesTheOldOneCompletely() throws Exception {
-        YoutubeRemoteConfig.apply(document(1, "{\"chain\":[\"ANDROID\"],\"clients\":"
+        SignedRemoteConfig.apply(document(1, "{\"chain\":[\"ANDROID\"],\"clients\":"
                 + "{\"IOS\":{\"clientVersion\":\"21.0.1\"}}}"));
 
-        assertTrue(YoutubeRemoteConfig.apply(document(2, client("ANDROID",
+        assertTrue(SignedRemoteConfig.apply(document(2, client("ANDROID",
                 "{\"clientVersion\":\"21.1.2\"}"))));
 
         assertEquals(2, YoutubeRemoteConfig.getAppliedRevision());
@@ -212,11 +218,11 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void sameOrOlderRevisionIsIgnored() throws Exception {
-        YoutubeRemoteConfig.apply(document(5, client("IOS", "{\"clientVersion\":\"21.0.5\"}")));
+        SignedRemoteConfig.apply(document(5, client("IOS", "{\"clientVersion\":\"21.0.5\"}")));
 
-        assertFalse(YoutubeRemoteConfig.apply(document(5, client("IOS",
+        assertFalse(SignedRemoteConfig.apply(document(5, client("IOS",
                 "{\"clientVersion\":\"21.0.9\"}"))));
-        assertFalse(YoutubeRemoteConfig.apply(document(4, client("IOS",
+        assertFalse(SignedRemoteConfig.apply(document(4, client("IOS",
                 "{\"clientVersion\":\"21.0.4\"}"))));
 
         assertEquals(5, YoutubeRemoteConfig.getAppliedRevision());
@@ -226,9 +232,9 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void invalidDocumentChangesNothing() throws Exception {
-        YoutubeRemoteConfig.apply(document(3, client("IOS", "{\"clientVersion\":\"21.0.3\"}")));
+        SignedRemoteConfig.apply(document(3, client("IOS", "{\"clientVersion\":\"21.0.3\"}")));
 
-        assertThrows(ParsingException.class, () -> YoutubeRemoteConfig.apply(
+        assertThrows(ParsingException.class, () -> SignedRemoteConfig.apply(
                 document(4, client("IOS", "{\"clientVersion\":\"not valid!\"}"))));
 
         assertEquals(3, YoutubeRemoteConfig.getAppliedRevision());
@@ -238,7 +244,7 @@ class YoutubeRemoteConfigTest {
 
     @Test
     void resetGoesBackToTheBuiltInValues() throws Exception {
-        YoutubeRemoteConfig.apply(document(3, "{\"chain\":[\"ANDROID\"],\"clients\":"
+        SignedRemoteConfig.apply(document(3, "{\"chain\":[\"ANDROID\"],\"clients\":"
                 + "{\"IOS\":{\"clientVersion\":\"21.0.3\"}}}"));
 
         YoutubeRemoteConfig.reset();
@@ -248,7 +254,7 @@ class YoutubeRemoteConfigTest {
         assertEquals("20.10.4", YoutubePlayerClient.IOS.createRequestInfo().clientInfo
                 .clientVersion);
         // A document of any revision can be applied again
-        assertTrue(YoutubeRemoteConfig.apply(document(0, null)));
+        assertTrue(SignedRemoteConfig.apply(document(0, null)));
     }
 
     @Test
@@ -263,7 +269,8 @@ class YoutubeRemoteConfigTest {
     void serviceAppliesAndReportsTheRevision() throws Exception {
         assertEquals(-1, ServiceList.YouTube.getRemoteConfigRevision());
 
-        assertTrue(ServiceList.YouTube.applyRemoteConfig(document(6, null)));
+        final String document = document(6, null);
+        assertTrue(ServiceList.YouTube.applyRemoteConfig(document, SignedRemoteConfig.sign(document)));
 
         assertEquals(6, ServiceList.YouTube.getRemoteConfigRevision());
     }
@@ -287,7 +294,7 @@ class YoutubeRemoteConfigTest {
             "{\"schemaVersion\":1,\"revision\":1,\"player\":{\"clients\":[]}}",
             "{\"schemaVersion\":1,\"revision\":1,\"player\":{\"clients\":{\"IOS\":[]}}}"})
     void invalidDocumentsAreRejected(final String json) {
-        assertThrows(ParsingException.class, () -> YoutubeRemoteConfig.apply(json));
+        assertThrows(ParsingException.class, () -> SignedRemoteConfig.apply(json));
         assertEquals(-1, YoutubeRemoteConfig.getAppliedRevision());
     }
 
@@ -318,7 +325,7 @@ class YoutubeRemoteConfigTest {
             "{\"muxedFormats\":\"yes\"}",
             "{\"muxedFormats\":1}"})
     void invalidClientValuesAreRejected(final String values) {
-        assertThrows(ParsingException.class, () -> YoutubeRemoteConfig.apply(
+        assertThrows(ParsingException.class, () -> SignedRemoteConfig.apply(
                 document(1, client("IOS", values))));
         assertEquals(-1, YoutubeRemoteConfig.getAppliedRevision());
     }
@@ -326,7 +333,7 @@ class YoutubeRemoteConfigTest {
     @Test
     void errorSaysWhatIsWrong() {
         final ParsingException e = assertThrows(ParsingException.class,
-                () -> YoutubeRemoteConfig.apply(document(1, client("ANDROID",
+                () -> SignedRemoteConfig.apply(document(1, client("ANDROID",
                         "{\"androidSdkVersion\":500}"))));
 
         assertTrue(e.getMessage().contains("player.clients.ANDROID.androidSdkVersion"),
@@ -337,11 +344,11 @@ class YoutubeRemoteConfigTest {
     void userAgentOfTheLongestAllowedLengthIsAccepted() throws Exception {
         final String longest = "a".repeat(300);
 
-        YoutubeRemoteConfig.apply(document(1, client("IOS",
+        SignedRemoteConfig.apply(document(1, client("IOS",
                 "{\"userAgent\":\"" + longest + "\"}")));
 
         assertEquals(longest, YoutubePlayerClient.IOS.getUserAgent(null));
-        assertThrows(ParsingException.class, () -> YoutubeRemoteConfig.apply(document(2,
+        assertThrows(ParsingException.class, () -> SignedRemoteConfig.apply(document(2,
                 client("IOS", "{\"userAgent\":\"" + longest + "a\"}"))));
     }
 
@@ -349,7 +356,35 @@ class YoutubeRemoteConfigTest {
     void tooBigDocumentIsRejected() {
         final String padding = "x".repeat(70 * 1024);
 
-        assertThrows(ParsingException.class, () -> YoutubeRemoteConfig.apply(
+        assertThrows(ParsingException.class, () -> SignedRemoteConfig.apply(
                 "{\"schemaVersion\":1,\"revision\":1,\"padding\":\"" + padding + "\"}"));
+    }
+
+    @Test
+    void unsignedDocumentIsRejected() {
+        assertThrows(ParsingException.class,
+                () -> YoutubeRemoteConfig.apply(document(1, null), null));
+        assertThrows(ParsingException.class,
+                () -> YoutubeRemoteConfig.apply(document(1, null), ""));
+        assertEquals(-1, YoutubeRemoteConfig.getAppliedRevision());
+    }
+
+    @Test
+    void wronglySignedDocumentIsRejected() {
+        final String document = document(1, null);
+        final String signature = SignedRemoteConfig.sign(document + " ");
+
+        assertThrows(ParsingException.class,
+                () -> YoutubeRemoteConfig.apply(document, signature));
+        assertEquals(-1, YoutubeRemoteConfig.getAppliedRevision());
+    }
+
+    @Test
+    void revisionJumpIsRejected() throws Exception {
+        SignedRemoteConfig.apply(document(1, null));
+
+        assertThrows(ParsingException.class,
+                () -> SignedRemoteConfig.apply(document(200_000, null)));
+        assertEquals(1, YoutubeRemoteConfig.getAppliedRevision());
     }
 }
