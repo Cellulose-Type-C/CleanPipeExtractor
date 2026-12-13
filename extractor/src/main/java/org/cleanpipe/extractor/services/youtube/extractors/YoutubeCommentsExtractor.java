@@ -311,9 +311,16 @@ public class YoutubeCommentsExtractor extends CommentsExtractor {
             }
         } else if (content.has(COMMENT_VIEW_MODEL_KEY)) {
             final JsonObject commentViewModel = content.getObject(COMMENT_VIEW_MODEL_KEY);
+            final JsonObject nestedReplies = content.has("replies")
+                    ? content.getObject("replies").getObject("commentRepliesRenderer")
+                    : null;
+            final JsonObject repliesRenderer =
+                    nestedReplies != null && nestedReplies.has("contents")
+                            ? nestedReplies
+                            : null;
             collector.commit(new YoutubeCommentsEUVMInfoItemExtractor(
                     commentViewModel,
-                    null,
+                    repliesRenderer,
                     getMutationPayloadFromEntityKey(mutations,
                             commentViewModel.getString("commentKey", ""))
                             .getObject("commentEntityPayload"),

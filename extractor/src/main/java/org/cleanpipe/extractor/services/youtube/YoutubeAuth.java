@@ -65,8 +65,11 @@ final class YoutubeAuth {
     private static volatile LongSupplier nanoClock = System::nanoTime;
     private static volatile LongSupplier epochSecondsClock =
             () -> System.currentTimeMillis() / 1000;
-    private static final AtomicLong LAST_REJECTION_NOTIFICATION_NANOS = new AtomicLong();
-    private static volatile boolean rejectionEverNotified;
+    // Sentinel meaning "never notified", so the first rejection always notifies, regardless of
+    // how long the process has been running (0 would look like "30s ago" once nanoTime passes it).
+    private static final long REJECTION_NOT_NOTIFIED = Long.MIN_VALUE;
+    private static final AtomicLong LAST_REJECTION_NOTIFICATION_NANOS =
+            new AtomicLong(REJECTION_NOT_NOTIFIED);
 
     private YoutubeAuth() {
     }
@@ -96,7 +99,7 @@ final class YoutubeAuth {
     static void resetClocks() {
         nanoClock = System::nanoTime;
         epochSecondsClock = () -> System.currentTimeMillis() / 1000;
-        rejectionEverNotified = false;
+        LAST_REJECTION_NOTIFICATION_NANOS.set(REJECTION_NOT_NOTIFIED);
     }
 
     /**
@@ -145,15 +148,33 @@ final class YoutubeAuth {
      */
     @Nullable
     static String getOnBehalfOfUser() {
-        if (!isSignedIn()) {
+        final YoutubeAuthProvider current = provider;
+        // The null check both guards a cleared provider and keeps the "nobody is signed in" case
+        // from exposing a brand account. No second static read, so no cross-call NPE.
+        if (current == null || getValidCookies().isEmpty()) {
             return null;
         }
         try {
-            final String id = provider.getOnBehalfOfUser();
+            final String id = current.getOnBehalfOfUser();
             return id == null || !COOKIE_VALUE.matcher(id).matches() || id.isEmpty() ? null : id;
         } catch (final RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * Whether a server-derived value may go into a header as-is. Session ids and visitor
+     * data come from page JSON; without this check a value containing CR/LF or similar
+     * would be header injection in downloaders that do not validate (the app's OkHttp
+     * downloader rejects such values, which would only fail the request).
+     */
+    static boolean isSafeHeaderValue(@Nullable final String value) {
+        return value != null && COOKIE_VALUE.matcher(value).matches();
+    }
+
+    /** Whether [origin] is one of the origins account credentials may be sent to. */
+    private static boolean isAccountOrigin(@Nonnull final String origin) {
+        return YOUTUBE_ORIGIN.equals(origin) || YOUTUBE_MUSIC_ORIGIN.equals(origin);
     }
 
     /**
@@ -168,6 +189,11 @@ final class YoutubeAuth {
     @Nonnull
     static Map<String, List<String>> addAccount(@Nonnull final Map<String, List<String>> headers,
                                                 @Nonnull final String origin) {
+        if (!isAccountOrigin(origin)) {
+            // The account headers are credentials; this library enforces here, not just
+            // by caller convention, that they only ever go to YouTube's own origins.
+            return headers;
+        }
         final Map<String, String> cookies = getValidCookies();
         if (cookies.isEmpty()) {
             return headers;
@@ -178,11 +204,14 @@ final class YoutubeAuth {
             return headers;
         }
 
-        final YoutubeAuthProvider current = provider;
+        // The provider may be replaced or cleared between calls; never dereference null here.
         int authUser = 0;
         String onBehalfOfUser = null;
         try {
-            authUser = Math.max(0, current.getAuthUser());
+            final YoutubeAuthProvider current = provider;
+            if (current != null) {
+                authUser = Math.max(0, current.getAuthUser());
+            }
             onBehalfOfUser = getOnBehalfOfUser();
         } catch (final RuntimeException ignored) {
             // The account is used without these
@@ -215,6 +244,9 @@ final class YoutubeAuth {
     static Map<String, List<String>> addAccount(@Nonnull final Map<String, List<String>> headers,
                                                 @Nonnull final String origin,
                                                 @Nonnull final YoutubeAccountSession session) {
+        if (!isAccountOrigin(origin)) {
+            return headers;
+        }
         final Map<String, String> cookies = getValidCookies();
         if (cookies.isEmpty()) {
             return headers;
@@ -226,8 +258,14 @@ final class YoutubeAuth {
         }
 
         // The cookies of the visitor which the page gave go with its visitor data, and those of
-        // the account win over them
-        final Map<String, String> allCookies = new LinkedHashMap<>(session.browserCookies());
+        // the account win over them. Their values are server-controlled, so only well-formed
+        // ones are forwarded into the Cookie header.
+        final Map<String, String> allCookies = new LinkedHashMap<>();
+        session.browserCookies().forEach((name, value) -> {
+            if (isSafeHeaderValue(value)) {
+                allCookies.put(name, value);
+            }
+        });
         allCookies.putAll(cookies);
 
         final Map<String, List<String>> result = new HashMap<>(headers);
@@ -235,7 +273,7 @@ final class YoutubeAuth {
         result.put("Authorization", List.of(authorization));
         result.put("X-Origin", List.of(origin));
         result.put("Origin", List.of(origin));
-        if (session.delegatedSessionId() != null) {
+        if (isSafeHeaderValue(session.delegatedSessionId())) {
             result.put("X-Goog-PageId", List.of(session.delegatedSessionId()));
         }
         if (session.delegatedSessionId() != null || session.sessionIndex() != null) {
@@ -377,16 +415,19 @@ final class YoutubeAuth {
             return;
         }
 
-        // Many requests are made at once, and one notification is enough
+        // Many requests are made at once, and one notification is enough. A CAS from the sentinel
+        // wins the first notification; a CAS within the interval only wins once it has elapsed.
         final long now = nanoClock.getAsLong();
-        final long last = LAST_REJECTION_NOTIFICATION_NANOS.get();
-        if (rejectionEverNotified && now - last < REJECTION_NOTIFICATION_INTERVAL_NANOS) {
-            return;
+        while (true) {
+            final long last = LAST_REJECTION_NOTIFICATION_NANOS.get();
+            if (last != REJECTION_NOT_NOTIFIED
+                    && now - last < REJECTION_NOTIFICATION_INTERVAL_NANOS) {
+                return;
+            }
+            if (LAST_REJECTION_NOTIFICATION_NANOS.compareAndSet(last, now)) {
+                break;
+            }
         }
-        if (!LAST_REJECTION_NOTIFICATION_NANOS.compareAndSet(last, now)) {
-            return;
-        }
-        rejectionEverNotified = true;
         try {
             current.onSessionRejected();
         } catch (final RuntimeException ignored) {

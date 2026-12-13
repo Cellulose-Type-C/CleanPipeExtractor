@@ -92,6 +92,34 @@ public final class YoutubeRemoteConfig {
 
     private static final int MAX_ANDROID_SDK_VERSION = 100;
 
+    /**
+     * How far a revision may jump at once. Revisions are published sequentially, so a jump
+     * of this size is never legitimate; without the bound, one document with revision
+     * {@link Integer#MAX_VALUE} could pin the configuration forever.
+     */
+    private static final int MAX_REVISION_JUMP = 100_000;
+
+    /**
+     * The Ed25519 public key which must have signed a document for it to be used, in
+     * Base64 (raw 32 bytes). The matching private key never enters this codebase; whoever
+     * publishes the document signs it with it (see remote-config/README.md).
+     */
+    private static final String EMBEDDED_PUBLIC_KEY_BASE64 =
+            "aRTsfxR+XM5zmxApu5Sv+niPGYaUY3NIS2CBW3hDc6I=";
+
+    private static volatile byte[] trustedPublicKey =
+            java.util.Base64.getDecoder().decode(EMBEDDED_PUBLIC_KEY_BASE64);
+
+    /**
+     * Replaces the trusted signer key. Only for tests, which sign their documents with a
+     * key pair they generate; {@code null} restores the embedded key.
+     */
+    static void setTrustedPublicKeyForTest(@Nullable final byte[] rawPublicKey) {
+        trustedPublicKey = rawPublicKey == null
+                ? java.util.Base64.getDecoder().decode(EMBEDDED_PUBLIC_KEY_BASE64)
+                : rawPublicKey.clone();
+    }
+
     private static final YoutubeRemoteConfig NONE =
             new YoutubeRemoteConfig(-1, null, null, new EnumMap<>(YoutubePlayerClient.class));
 
@@ -130,12 +158,35 @@ public final class YoutubeRemoteConfig {
      * @throws ParsingException if the document is not valid, in which case nothing changes
      */
     public static boolean apply(@Nonnull final String json) throws ParsingException {
+        return apply(json, null);
+    }
+
+    /**
+     * Checks a signed document and, if it is valid, newer and signed by the trusted key,
+     * uses it from now on. The signature is Ed25519 over the exact document bytes
+     * (UTF-8), Base64 encoded.
+     *
+     * @param json      the document
+     * @param signatureBase64 the signature, or {@code null}/empty for none — unsigned
+     *                        documents are refused
+     * @return {@code true} if it is now in use, {@code false} if it is valid but not newer
+     * @throws ParsingException if the document is not valid or not correctly signed, in
+     *                          which case nothing changes
+     */
+    public static boolean apply(@Nonnull final String json,
+                                @Nullable final String signatureBase64) throws ParsingException {
+        verifySignature(json, signatureBase64);
         final YoutubeRemoteConfig config = parse(json);
 
         while (true) {
             final YoutubeRemoteConfig previous = CURRENT.get();
             if (config.revision <= previous.revision) {
                 return false;
+            }
+            if (config.revision - previous.revision > MAX_REVISION_JUMP) {
+                throw new ParsingException("The remote config revision jumps from "
+                        + previous.revision + " to " + config.revision
+                        + ", which no legitimate publication does");
             }
             if (CURRENT.compareAndSet(previous, config)) {
                 break;
@@ -144,6 +195,24 @@ public final class YoutubeRemoteConfig {
 
         forgetWhatWasLearnedWithTheOldValues();
         return true;
+    }
+
+    private static void verifySignature(@Nonnull final String json,
+                                        @Nullable final String signatureBase64)
+            throws ParsingException {
+        if (signatureBase64 == null || signatureBase64.isBlank()) {
+            throw new ParsingException("The remote config is not signed");
+        }
+        final byte[] signature;
+        try {
+            signature = java.util.Base64.getDecoder().decode(signatureBase64.trim());
+        } catch (final IllegalArgumentException e) {
+            throw new ParsingException("The remote config signature is not Base64", e);
+        }
+        if (!Ed25519Verifier.verify(trustedPublicKey,
+                json.getBytes(StandardCharsets.UTF_8), signature)) {
+            throw new ParsingException("The remote config signature does not match");
+        }
     }
 
     /**
@@ -320,9 +389,17 @@ public final class YoutubeRemoteConfig {
         if (value == null) {
             return null;
         }
-        if (value instanceof Number number && number.doubleValue() == number.intValue()
-                && number.intValue() >= min && number.intValue() <= max) {
-            return number.intValue();
+        if (value instanceof Number number) {
+            final double asDouble = number.doubleValue();
+            // Must be a finite whole number that fits int, then in range. Comparing to intValue()
+            // alone truncates large/fractional values before the check.
+            if (Double.isFinite(asDouble) && asDouble == Math.floor(asDouble)
+                    && asDouble >= Integer.MIN_VALUE && asDouble <= Integer.MAX_VALUE) {
+                final int asInt = number.intValue();
+                if (asInt >= min && asInt <= max) {
+                    return asInt;
+                }
+            }
         }
         throw new ParsingException(describe(path, key) + " is not valid");
     }

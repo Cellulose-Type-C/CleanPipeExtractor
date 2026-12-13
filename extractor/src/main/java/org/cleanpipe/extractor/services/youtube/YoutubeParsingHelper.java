@@ -557,11 +557,10 @@ public final class YoutubeParsingHelper {
         final JsonArray serviceTrackingParams = initialData.getObject("responseContext")
                 .getArray("serviceTrackingParams");
 
-        // Try to get version from initial data first
-        final var serviceTrackingParamsStream = serviceTrackingParams.streamAsJsonObjects();
-
+        // A Java Stream is single-use. The CSI lookup consumes it, so the ECATCHER fallback must
+        // get a fresh stream, otherwise it throws "stream has already been operated upon".
         clientVersion = getClientVersionFromServiceTrackingParam(
-                serviceTrackingParamsStream, "CSI", "cver");
+                serviceTrackingParams.streamAsJsonObjects(), "CSI", "cver");
 
         if (clientVersion == null) {
             try {
@@ -575,7 +574,7 @@ public final class YoutubeParsingHelper {
         // digits
         if (isNullOrEmpty(clientVersion)) {
             clientVersion = getClientVersionFromServiceTrackingParam(
-                    serviceTrackingParamsStream, "ECATCHER", "client.version");
+                    serviceTrackingParams.streamAsJsonObjects(), "ECATCHER", "client.version");
         }
 
         if (clientVersion == null) {
@@ -621,7 +620,12 @@ public final class YoutubeParsingHelper {
         try {
             extractClientVersionFromSwJs();
         } catch (final Exception e) {
-            extractClientVersionFromHtmlSearchResultsPage();
+            try {
+                extractClientVersionFromHtmlSearchResultsPage();
+            } catch (final Exception ignored) {
+                // Fall through to the hardcoded version below. Previously the HTML fallback's
+                // failure escaped immediately and the hardcoded fallback was never reached.
+            }
         }
 
         if (clientVersionExtracted) {
@@ -1271,10 +1275,13 @@ public final class YoutubeParsingHelper {
 
         String result = "";
         for (final String cookie : cookies) {
-            final int startIndex = cookie.indexOf(cookieName);
-            if (startIndex != -1) {
-                result = cookie.substring(startIndex + cookieName.length() + "=".length(),
-                        cookie.indexOf(";", startIndex));
+            // A legal Set-Cookie may have no attributes (no ';'), which used to throw
+            // StringIndexOutOfBoundsException. Match the name exactly and stop at ';' or end.
+            final int end = cookie.indexOf(';');
+            final String pair = (end >= 0 ? cookie.substring(0, end) : cookie).trim();
+            final int separator = pair.indexOf('=');
+            if (separator > 0 && pair.substring(0, separator).equals(cookieName)) {
+                result = pair.substring(separator + 1);
             }
         }
         return result;
@@ -1477,7 +1484,8 @@ public final class YoutubeParsingHelper {
                     .findFirst()
                     .map(KeyValuePair::getValue)
                     .orElse(null);
-        } catch (final InvalidProtocolBufferException ignored) {
+        } catch (final InvalidProtocolBufferException | IllegalArgumentException ignored) {
+            // IllegalArgumentException covers malformed Base64, which is not a protobuf error.
             return null;
         }
 

@@ -283,6 +283,12 @@ final class YoutubeChallengeSolver {
             if (current.nAnswers.size() + missingN.size() > MAX_REMEMBERED_N_CHALLENGES) {
                 current.nAnswers.clear();
             }
+            // The player may have been replaced while waiting for this state's lock; solving the
+            // old player's challenges and returning them as current would be wrong. Retry against
+            // the player which is current now (bounded, as identity only changes on new versions).
+            if (current != getCurrentPlayerState(videoId)) {
+                return solve(videoId, nChallenges, signatureLengths);
+            }
             final long startedAt = System.nanoTime();
             run(currentRuntime, current, buildRequests(missingN, missingLengths));
             YoutubeDiagnostics.log(() -> "Solved " + missingN.size() + " n challenges and "
@@ -316,8 +322,9 @@ final class YoutubeChallengeSolver {
             }
 
             lookAgainAtNanos = now + PLAYER_TIME_TO_LIVE.toNanos();
-            if (state == null || !state.player.id().equals(found.id())) {
-                // A new version has new functions, so nothing of the old one is valid
+            // A different URL for the same id is a different file (A/B rollout). Identity is the
+            // URL, matching ensurePlayerUrl, otherwise the two paths fight over the same state.
+            if (state == null || !state.player.url().equals(found.url())) {
                 state = new PlayerState(found);
             }
             return state;
@@ -334,7 +341,13 @@ final class YoutubeChallengeSolver {
             throws IOException, ExtractionException {
         String preprocessed = player.preprocessed;
         if (preprocessed == null) {
-            preprocessed = store.load(player.player.id());
+            try {
+                preprocessed = store.load(player.player.id());
+            } catch (final RuntimeException e) {
+                // The store is application code; a corrupt/unreadable entry must not abort solving.
+                // Treat it as a cache miss and rebuild from the raw player below.
+                preprocessed = null;
+            }
         }
 
         final boolean fromStore = preprocessed != null;

@@ -11,7 +11,7 @@ import javax.annotation.Nonnull;
  */
 final class YoutubeSignatureUtils {
 
-    private static final String STS_REGEX = "signatureTimestamp[=:](\\d+)";
+    private static final String STS_REGEX = "signatureTimestamp\\s*[=:]\\s*(\\d+)";
 
     private YoutubeSignatureUtils() {
     }

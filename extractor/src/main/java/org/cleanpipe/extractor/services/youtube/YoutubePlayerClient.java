@@ -319,6 +319,9 @@ public enum YoutubePlayerClient {
                 return Optional.of(client);
             }
         }
+        // Only the browser Safari client plays HLS without a recognizable client parameter.
+        // visionOS and iOS also return HLS manifests, but their URLs carry their client identity
+        // (matched above), so an unattributed HLS URL here is genuinely Safari's.
         if (streamingUrl.contains(".m3u8") || streamingUrl.contains("manifest.googlevideo.com")) {
             return Optional.of(WEB_SAFARI);
         }

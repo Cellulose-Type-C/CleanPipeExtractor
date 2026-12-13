@@ -110,8 +110,12 @@ record YoutubeAccountSession(@Nonnull String visitorData,
         headers.put("Cookie", List.of(generateConsentCookie()));
         headers.put("User-Agent", List.of(userAgent));
         final Map<String, List<String>> pageHeaders = YoutubeAuth.addAccountCookies(headers);
-        return YoutubeRetry.withRetry(() -> YoutubeRetry.checkServerError(
+        final Response response = YoutubeRetry.withRetry(() -> YoutubeRetry.checkServerError(
                 getDownloader().get(url, pageHeaders, localization)));
+        // A 401/403/404 is not a usable watch/config page: parsing it would misreport the failure
+        // (e.g. "no visitor data") or accept a login/consent page as a valid session.
+        response.ensureSuccessResponseCode();
+        return response;
     }
 
     /** @return the configuration of a page, which it sets in parts */
@@ -204,9 +208,17 @@ record YoutubeAccountSession(@Nonnull String visitorData,
             for (final String setCookie : values) {
                 final String pair = setCookie.split(";", 2)[0].trim();
                 final int separator = pair.indexOf('=');
-                if (separator > 0 && separator < pair.length() - 1
-                        && BROWSER_COOKIES.contains(pair.substring(0, separator))) {
-                    cookies.put(pair.substring(0, separator), pair.substring(separator + 1));
+                if (separator <= 0 || !BROWSER_COOKIES.contains(pair.substring(0, separator))) {
+                    continue;
+                }
+                final String cookieName = pair.substring(0, separator);
+                final String value = pair.substring(separator + 1);
+                // An empty later Set-Cookie clears the cookie; it must not leave an older stale
+                // value paired with the fresh visitor data. Last-cookie-wins, including deletion.
+                if (value.isEmpty()) {
+                    cookies.remove(cookieName);
+                } else {
+                    cookies.put(cookieName, value);
                 }
             }
         });
