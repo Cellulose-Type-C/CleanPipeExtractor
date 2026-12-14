@@ -19,6 +19,8 @@ import static org.cleanpipe.extractor.services.youtube.ClientsConstants.WEB_CREA
 import static org.cleanpipe.extractor.services.youtube.ClientsConstants.WEB_CREATOR_CLIENT_NAME;
 import static org.cleanpipe.extractor.services.youtube.ClientsConstants.WEB_CLIENT_ID;
 import static org.cleanpipe.extractor.services.youtube.ClientsConstants.WEB_CLIENT_NAME;
+import static org.cleanpipe.extractor.services.youtube.ClientsConstants.WEB_EMBEDDED_CLIENT_ID;
+import static org.cleanpipe.extractor.services.youtube.ClientsConstants.WEB_EMBEDDED_CLIENT_NAME;
 import static org.cleanpipe.extractor.services.youtube.ClientsConstants.WEB_HARDCODED_CLIENT_VERSION;
 import static org.cleanpipe.extractor.services.youtube.ClientsConstants.WEB_MUSIC_ANALYTICS_CLIENT_ID;
 import static org.cleanpipe.extractor.services.youtube.ClientsConstants.WEB_MUSIC_ANALYTICS_CLIENT_NAME;
@@ -115,6 +117,22 @@ public final class InnertubeClientRequestInfo {
                 new InnertubeClientRequestInfo.ClientInfo(
                         WEB_CLIENT_NAME, profile.clientVersion(), WEB_CLIENT_ID,
                         WATCH_CLIENT_SCREEN, null),
+                new InnertubeClientRequestInfo.DeviceInfo(DESKTOP_CLIENT_PLATFORM, null, null,
+                        null, null, -1));
+    }
+
+    @Nonnull
+    public static InnertubeClientRequestInfo ofWebEmbeddedClient() {
+        return ofWebEmbeddedClient(YoutubePlayerClient.WEB_EMBEDDED.getProfile());
+    }
+
+    @Nonnull
+    static InnertubeClientRequestInfo ofWebEmbeddedClient(
+            @Nonnull final YoutubeClientProfile profile) {
+        return new InnertubeClientRequestInfo(
+                new InnertubeClientRequestInfo.ClientInfo(
+                        WEB_EMBEDDED_CLIENT_NAME, profile.clientVersion(),
+                        WEB_EMBEDDED_CLIENT_ID, null, null),
                 new InnertubeClientRequestInfo.DeviceInfo(DESKTOP_CLIENT_PLATFORM, null, null,
                         null, null, -1));
     }

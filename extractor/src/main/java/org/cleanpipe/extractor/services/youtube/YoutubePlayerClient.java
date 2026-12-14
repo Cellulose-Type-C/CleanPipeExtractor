@@ -106,6 +106,18 @@ public enum YoutubePlayerClient {
             Traits.MOBILE),
 
     /**
+     * Anonymous YouTube embedded player. Works without proof of origin on many videos and serves
+     * as an extra fallback when mobile clients are refused, requiring only the JavaScript player
+     * challenge solver.
+     */
+    WEB_EMBEDDED(ClientsConstants.WEB_EMBEDDED_CLIENT_NAME,
+            new YoutubeClientProfile(ClientsConstants.WEB_EMBEDDED_CLIENT_VERSION,
+                    null, null, -1, null, true),
+            InnertubeClientRequestInfo::ofWebEmbeddedClient,
+            (profile, localization) -> ClientsConstants.WEB_USER_AGENT,
+            new Traits(false, true, null, false)),
+
+    /**
      * Anonymous desktop web playback backed by proof-of-origin ({@code poToken}) and the
      * JavaScript player challenge solver. Used as a fallback when mobile clients are refused
      * (bot check, rate limit, or HTTP 403 on media URLs).
@@ -145,7 +157,7 @@ public enum YoutubePlayerClient {
      * The clients which work without an account, in the order in which they are tried.
      */
     public static final List<YoutubePlayerClient> DEFAULT_CHAIN =
-            List.of(ANDROID_VR, VISIONOS, IOS, ANDROID, WEB);
+            List.of(ANDROID_VR, VISIONOS, IOS, ANDROID, WEB_EMBEDDED, WEB);
 
     /**
      * The clients which take an account, in the order in which they are tried for a signed in

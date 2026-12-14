@@ -241,7 +241,8 @@ public final class YoutubeStreamHelper {
                 .getBytes(StandardCharsets.UTF_8);
 
         final String url = YOUTUBEI_V1_URL + PLAYER + "?" + DISABLE_PRETTY_PRINT_PARAMETER
-                + "&$fields=microformat,videoDetails.thumbnail.thumbnails,videoDetails.videoId";
+                + "&$fields=microformat,videoDetails.thumbnail.thumbnails,"
+                + "videoDetails.videoId,paidContentOverlay";
 
         return JsonUtils.toJsonObject(getValidJsonResponseBody(
                 getDownloader().postWithContentTypeJson(
@@ -390,6 +391,10 @@ public final class YoutubeStreamHelper {
         return getAccountPlayerResponse(result, accountClients, localization, videoId);
     }
 
+    private static boolean canUseWebEmbedded() {
+        return YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable();
+    }
+
     private static boolean canUseAnonymousWeb() {
         return poTokenProvider != null
                 && YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable();
@@ -404,16 +409,28 @@ public final class YoutubeStreamHelper {
     @Nonnull
     private static List<YoutubePlayerClient> resolveAnonymousClients() {
         final List<YoutubePlayerClient> configured = YoutubePlayerClient.getChain();
+        final boolean webEmbeddedAvailable = canUseWebEmbedded();
         final boolean webAvailable = canUseAnonymousWeb();
-        final List<YoutubePlayerClient> resolved = new ArrayList<>(configured.size() + 1);
+        final List<YoutubePlayerClient> resolved = new ArrayList<>(configured.size() + 2);
         for (final YoutubePlayerClient client : configured) {
+            if (client == YoutubePlayerClient.WEB_EMBEDDED && !webEmbeddedAvailable) {
+                continue;
+            }
             if (client == YoutubePlayerClient.WEB && !webAvailable) {
                 continue;
             }
             resolved.add(client);
         }
-        // Keep anonymous WEB+poToken as a last-resort fallback whenever available, even if a
-        // remote config predates it and only lists mobile clients.
+        // Keep WEB_EMBEDDED and anonymous WEB+poToken as last-resort fallbacks whenever
+        // available, even if a remote config predates them and only lists mobile clients.
+        if (webEmbeddedAvailable && !resolved.contains(YoutubePlayerClient.WEB_EMBEDDED)) {
+            final int webIndex = resolved.indexOf(YoutubePlayerClient.WEB);
+            if (webIndex >= 0) {
+                resolved.add(webIndex, YoutubePlayerClient.WEB_EMBEDDED);
+            } else {
+                resolved.add(YoutubePlayerClient.WEB_EMBEDDED);
+            }
+        }
         if (webAvailable && !resolved.contains(YoutubePlayerClient.WEB)) {
             resolved.add(YoutubePlayerClient.WEB);
         }
@@ -790,7 +807,48 @@ public final class YoutubeStreamHelper {
             // A nonce must be different for each client
             final String cpn = generateContentPlaybackNonce();
             final ClientResponse clientResponse;
-            if (client == YoutubePlayerClient.WEB) {
+            if (client == YoutubePlayerClient.WEB_EMBEDDED) {
+                if (!canUseWebEmbedded()) {
+                    YoutubeDiagnostics.log(() -> "WEB_EMBEDDED: skipped (JavaScript runtime "
+                            + "unavailable)");
+                    if (firstResult == null) {
+                        firstResult = new PlayerResult(client, new JsonObject(), cpn,
+                                new ExtractionException("WEB_EMBEDDED client unavailable"));
+                    }
+                    failedClients.add(client);
+                    continue;
+                }
+                try {
+                    clientResponse = requestWebEmbeddedPlayerResponse(contentCountry,
+                            localization, videoId, cpn);
+                } catch (final InterruptedIOException e) {
+                    throw e;
+                } catch (final ReCaptchaException e) {
+                    YoutubeDiagnostics.log(() -> "WEB_EMBEDDED: rate-limited (HTTP 429)");
+                    if (firstResult == null) {
+                        firstResult = new PlayerResult(client, new JsonObject(), cpn, e);
+                    }
+                    failedClients.add(client);
+                    continue;
+                } catch (final IOException | ExtractionException e) {
+                    if (firstResult == null) {
+                        throw e;
+                    }
+                    YoutubeDiagnostics.log(() -> "WEB_EMBEDDED: request failed ("
+                            + e.getClass().getSimpleName() + ")");
+                    failedClients.add(client);
+                    continue;
+                }
+                if (clientResponse == null) {
+                    if (firstResult == null) {
+                        firstResult = new PlayerResult(client, new JsonObject(), cpn,
+                                new ExtractionException(
+                                        "WEB_EMBEDDED signature timestamp unavailable"));
+                    }
+                    failedClients.add(client);
+                    continue;
+                }
+            } else if (client == YoutubePlayerClient.WEB) {
                 if (!canUseAnonymousWeb()) {
                     YoutubeDiagnostics.log(() -> "WEB: skipped (proof of origin or JavaScript "
                             + "runtime unavailable)");
@@ -1027,6 +1085,115 @@ public final class YoutubeStreamHelper {
                     tokens.streamingDataPoToken);
         }
         return response;
+    }
+
+    @Nullable
+    private static ClientResponse requestWebEmbeddedPlayerResponse(
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final Localization localization,
+            @Nonnull final String videoId,
+            @Nonnull final String cpn) throws IOException, ExtractionException {
+        final InnertubeClientRequestInfo info = YoutubePlayerClient.WEB_EMBEDDED
+                .createRequestInfo();
+
+        final int signatureTimestamp;
+        try {
+            signatureTimestamp = YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId);
+        } catch (final ParsingException e) {
+            YoutubeDiagnostics.log(() -> "WEB_EMBEDDED: could not get signatureTimestamp: "
+                    + e.getMessage());
+            return null;
+        }
+
+        final Map<String, List<String>> visitorHeaders = getWebEmbeddedHeaders(info, localization,
+                null);
+        YoutubeVisitorDataCache.Lookup visitorData = getVisitorData(
+                info, localization, contentCountry, visitorHeaders);
+        ClientResponse clientResponse = postAndJudgeWebEmbedded(info, visitorData.value(),
+                signatureTimestamp, contentCountry, localization, videoId, cpn);
+
+        if (!visitorData.fresh() && isRejectedPlayerResponse(clientResponse.judged(), videoId)) {
+            VISITOR_DATA_CACHE.invalidate(getVisitorDataKey(info, localization, contentCountry),
+                    visitorData.value());
+            visitorData = getVisitorData(info, localization, contentCountry, visitorHeaders);
+            clientResponse = postAndJudgeWebEmbedded(info, visitorData.value(),
+                    signatureTimestamp, contentCountry, localization, videoId, cpn);
+        }
+        return clientResponse;
+    }
+
+    @Nonnull
+    private static ClientResponse postAndJudgeWebEmbedded(
+            @Nonnull final InnertubeClientRequestInfo info,
+            @Nonnull final String visitorData,
+            final int signatureTimestamp,
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final Localization localization,
+            @Nonnull final String videoId,
+            @Nonnull final String cpn) throws IOException, ExtractionException {
+        final JsonObject response = postWebEmbeddedPlayerRequest(info, visitorData,
+                signatureTimestamp, contentCountry, localization, videoId, cpn);
+        if (isPlayabilityStatusOk(response) || isEnglish(localization)) {
+            return new ClientResponse(response, response);
+        }
+
+        try {
+            final JsonObject englishResponse = postWebEmbeddedPlayerRequest(info, visitorData,
+                    signatureTimestamp, contentCountry, Localization.DEFAULT, videoId, cpn);
+            return new ClientResponse(response,
+                    isPlayabilityStatusOk(englishResponse) ? response : englishResponse);
+        } catch (final InterruptedIOException e) {
+            throw e;
+        } catch (final IOException | ExtractionException e) {
+            return new ClientResponse(response, response);
+        }
+    }
+
+    @Nonnull
+    private static Map<String, List<String>> getWebEmbeddedHeaders(
+            @Nonnull final InnertubeClientRequestInfo info,
+            @Nonnull final Localization localization,
+            @Nullable final String visitorData) {
+        final Map<String, List<String>> headers = new HashMap<>(getYouTubeHeaders());
+        headers.put("User-Agent",
+                List.of(YoutubePlayerClient.WEB_EMBEDDED.getUserAgent(localization)));
+        headers.put("X-YouTube-Client-Name", List.of(info.clientInfo.clientId));
+        headers.put("X-YouTube-Client-Version", List.of(info.clientInfo.clientVersion));
+        headers.put("Referer", List.of(ClientsConstants.WEB_EMBEDDED_EMBED_URL));
+        if (YoutubeAuth.isSafeHeaderValue(visitorData)) {
+            headers.put("X-Goog-Visitor-Id", List.of(visitorData));
+        }
+        return headers;
+    }
+
+    @Nonnull
+    private static JsonObject postWebEmbeddedPlayerRequest(
+            @Nonnull final InnertubeClientRequestInfo info,
+            @Nonnull final String visitorData,
+            final int signatureTimestamp,
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final Localization localization,
+            @Nonnull final String videoId,
+            @Nonnull final String cpn) throws IOException, ExtractionException {
+        info.clientInfo.visitorData = visitorData;
+        final JsonBuilder<JsonObject> builder = prepareJsonBuilder(localization, contentCountry,
+                info, ClientsConstants.WEB_EMBEDDED_EMBED_URL);
+        builder.object("playbackContext")
+                .object("contentPlaybackContext")
+                .value("signatureTimestamp", signatureTimestamp)
+                .value("html5Preference", "HTML5_PREF_WANTS")
+                .end()
+                .end();
+        addVideoIdCpnAndOkChecks(builder, videoId, cpn);
+
+        final Map<String, List<String>> headers = getWebEmbeddedHeaders(info, localization,
+                visitorData);
+        final byte[] body = JsonWriter.string(builder.done()).getBytes(StandardCharsets.UTF_8);
+        final String url = YOUTUBEI_V1_URL + PLAYER + "?" + DISABLE_PRETTY_PRINT_PARAMETER;
+        return YoutubeRetry.withRetry(() ->
+                JsonUtils.toJsonObject(getValidJsonResponseBody(
+                        YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
+                                url, headers, body, localization)))));
     }
 
     /**

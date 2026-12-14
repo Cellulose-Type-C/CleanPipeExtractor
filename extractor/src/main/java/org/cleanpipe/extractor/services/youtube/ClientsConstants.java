@@ -22,6 +22,13 @@ final class ClientsConstants {
     static final String WEB_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
+    // WEB_EMBEDDED_PLAYER (YouTube embedded player) client fields
+
+    static final String WEB_EMBEDDED_CLIENT_ID = "56";
+    static final String WEB_EMBEDDED_CLIENT_NAME = "WEB_EMBEDDED_PLAYER";
+    static final String WEB_EMBEDDED_CLIENT_VERSION = "1.20260708.01.00";
+    static final String WEB_EMBEDDED_EMBED_URL = "https://www.youtube.com/";
+
     // WEB_REMIX (YouTube Music) client fields
 
     static final String WEB_REMIX_CLIENT_ID = "67";
