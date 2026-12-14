@@ -19,6 +19,8 @@ final class ClientsConstants {
      * fallback if the extraction of the real one failed.
      */
     static final String WEB_HARDCODED_CLIENT_VERSION = "2.20260805.01.00";
+    static final String WEB_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
     // WEB_REMIX (YouTube Music) client fields
 

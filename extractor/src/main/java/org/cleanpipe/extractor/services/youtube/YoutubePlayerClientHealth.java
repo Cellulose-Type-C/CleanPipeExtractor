@@ -99,6 +99,16 @@ final class YoutubePlayerClientHealth {
     }
 
     /**
+     * Immediately moves a client to the end of the order for one cool-down period, e.g. when its
+     * player response succeeded but YouTube rejected the resulting media URL with HTTP 403.
+     */
+    synchronized void markUnhealthy(@Nonnull final YoutubePlayerClient client) {
+        final State state = states.computeIfAbsent(client, c -> new State());
+        state.consecutiveFailures = Math.max(state.consecutiveFailures + 1, failureThreshold);
+        state.unhealthyUntilNanos = nanoClock.getAsLong() + cooldownNanos;
+    }
+
+    /**
      * Forgets everything which was recorded.
      */
     synchronized void clear() {

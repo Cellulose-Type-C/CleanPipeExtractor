@@ -13,6 +13,7 @@ import org.cleanpipe.extractor.exceptions.GeographicRestrictionException;
 import org.cleanpipe.extractor.exceptions.PaidContentException;
 import org.cleanpipe.extractor.exceptions.ParsingException;
 import org.cleanpipe.extractor.exceptions.PrivateContentException;
+import org.cleanpipe.extractor.exceptions.ReCaptchaException;
 import org.cleanpipe.extractor.exceptions.SignInConfirmNotBotException;
 import org.cleanpipe.extractor.exceptions.YoutubeMusicPremiumContentException;
 import org.cleanpipe.extractor.localization.ContentCountry;
@@ -154,9 +155,14 @@ public final class YoutubeStreamHelper {
             return null;
         });
 
+        final YoutubePlayerClient primaryMobile = YoutubePlayerClient.getChain().stream()
+                .filter(client -> !client.requiresJavaScript())
+                .findFirst()
+                .orElse(YoutubePlayerClient.ANDROID_VR);
+
         try {
-            getVisitorData(YoutubePlayerClient.VISIONOS.createRequestInfo(), localization,
-                    contentCountry, getPlayerHeaders(YoutubePlayerClient.VISIONOS, localization));
+            getVisitorData(primaryMobile.createRequestInfo(), localization,
+                    contentCountry, getPlayerHeaders(primaryMobile, localization));
             YoutubeBackgroundExecutor.await(webFuture);
             YoutubeBackgroundExecutor.await(webConnectionFuture);
             YoutubeBackgroundExecutor.await(mobileConnectionFuture);
@@ -202,6 +208,14 @@ public final class YoutubeStreamHelper {
      */
     public static void clearClientHealth() {
         CLIENT_HEALTH.clear();
+    }
+
+    /**
+     * Demotes a client whose player response succeeded but whose media URL was rejected
+     * (e.g. HTTP 403), so subsequent videos try working clients first.
+     */
+    static void recordMediaFailure(@Nonnull final YoutubePlayerClient client) {
+        CLIENT_HEALTH.markUnhealthy(client);
     }
 
     @Nonnull
@@ -293,31 +307,35 @@ public final class YoutubeStreamHelper {
                                                  @Nonnull final String videoId)
             throws IOException, ExtractionException {
         final boolean mediaRejected = YoutubePlaybackRecovery.hasFailure(videoId);
-        final YoutubePlayerClient rejectedClient =
-                YoutubePlaybackRecovery.rejectedClient(videoId);
-        if (mediaRejected && YoutubeAuth.isSignedIn()
+        final Set<YoutubePlayerClient> rejectedClients =
+                YoutubePlaybackRecovery.rejectedClients(videoId);
+        final List<YoutubePlayerClient> anonymousClients = resolveAnonymousClients();
+        final List<YoutubePlayerClient> alternatives = anonymousClients.stream()
+                .filter(client -> !rejectedClients.contains(client)).toList();
+
+        if (alternatives.isEmpty() && YoutubeAuth.isSignedIn()
                 && YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable()
                 && !YoutubePlayerClient.getAccountChain().isEmpty()) {
-            // An OK anonymous player response does not mean its media URLs can be downloaded.
-            // A signed-in retry must reach Safari/Studio even for an unrestricted watch page.
+            // Every anonymous client's media URLs were rejected for this video; a signed-in
+            // retry must reach Safari/Studio even for an unrestricted watch page.
+            final YoutubePlayerClient lastRejected =
+                    YoutubePlaybackRecovery.rejectedClient(videoId);
             final PlayerResult refused = new PlayerResult(
-                    rejectedClient == null ? YoutubePlayerClient.VISIONOS : rejectedClient,
+                    lastRejected == null ? YoutubePlayerClient.ANDROID_VR : lastRejected,
                     new JsonObject(), "",
                     new ContentNotAvailableException("YouTube rejected the media request"));
             return getAccountPlayerResponse(refused, YoutubePlayerClient.getAccountChain(),
                     localization, videoId);
         }
-        final List<YoutubePlayerClient> configuredClients = YoutubePlayerClient.getChain();
-        final List<YoutubePlayerClient> alternatives = configuredClients.stream()
-                .filter(client -> client != rejectedClient).toList();
-        // If remote configuration allows only one client, refresh its URLs once instead.
-        final PlayerResult result = getPlayerResponse(alternatives.isEmpty()
-                        ? configuredClients : alternatives,
+
+        // If every client was rejected (or remote configuration allows only one), refresh once.
+        final PlayerResult result = getPlayerResponse(
+                alternatives.isEmpty() ? anonymousClients : alternatives,
                 CLIENT_HEALTH, contentCountry, localization, videoId);
         if (result.failure() == null) {
             return result;
         }
-        if (!canAnAccountHelp(result)) {
+        if (!canAnAccountHelp(result) && !(mediaRejected && canUseAccountClients())) {
             YoutubeDiagnostics.log(() -> "The clients with an account are not asked: "
                     + (!YoutubeAuth.isSignedIn() ? "nobody is signed in"
                     : !YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable()
@@ -355,7 +373,7 @@ public final class YoutubeStreamHelper {
             @Nonnull final ContentCountry contentCountry,
             @Nonnull final Localization localization,
             @Nonnull final String videoId) throws IOException, ExtractionException {
-        final PlayerResult result = getPlayerResponse(YoutubePlayerClient.getChain(),
+        final PlayerResult result = getPlayerResponse(resolveAnonymousClients(),
                 CLIENT_HEALTH, contentCountry, localization, videoId);
         if (result.failure() == null) {
             return result;
@@ -370,6 +388,36 @@ public final class YoutubeStreamHelper {
             return result;
         }
         return getAccountPlayerResponse(result, accountClients, localization, videoId);
+    }
+
+    private static boolean canUseAnonymousWeb() {
+        return poTokenProvider != null
+                && YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable();
+    }
+
+    private static boolean canUseAccountClients() {
+        return YoutubeAuth.isSignedIn()
+                && YoutubeJavaScriptPlayerManager.isChallengeSolverAvailable()
+                && !YoutubePlayerClient.getAccountChain().isEmpty();
+    }
+
+    @Nonnull
+    private static List<YoutubePlayerClient> resolveAnonymousClients() {
+        final List<YoutubePlayerClient> configured = YoutubePlayerClient.getChain();
+        final boolean webAvailable = canUseAnonymousWeb();
+        final List<YoutubePlayerClient> resolved = new ArrayList<>(configured.size() + 1);
+        for (final YoutubePlayerClient client : configured) {
+            if (client == YoutubePlayerClient.WEB && !webAvailable) {
+                continue;
+            }
+            resolved.add(client);
+        }
+        // Keep anonymous WEB+poToken as a last-resort fallback whenever available, even if a
+        // remote config predates it and only lists mobile clients.
+        if (webAvailable && !resolved.contains(YoutubePlayerClient.WEB)) {
+            resolved.add(YoutubePlayerClient.WEB);
+        }
+        return resolved.isEmpty() ? configured : resolved;
     }
 
     /**
@@ -452,10 +500,10 @@ public final class YoutubeStreamHelper {
                     + "account; trying the account clients");
         }
 
-        final YoutubePlayerClient rejectedClient =
-                YoutubePlaybackRecovery.rejectedClient(videoId);
+        final Set<YoutubePlayerClient> rejectedClients =
+                YoutubePlaybackRecovery.rejectedClients(videoId);
         for (final YoutubePlayerClient client : clients) {
-            if (client == rejectedClient) {
+            if (rejectedClients.contains(client)) {
                 YoutubeDiagnostics.log(() -> client.name()
                         + ": skipped after a media request rejection");
                 continue;
@@ -741,19 +789,91 @@ public final class YoutubeStreamHelper {
             }
             // A nonce must be different for each client
             final String cpn = generateContentPlaybackNonce();
-            final ClientResponse clientResponse = requestClientResponse(client, contentCountry,
-                    localization, videoId, cpn);
+            final ClientResponse clientResponse;
+            if (client == YoutubePlayerClient.WEB) {
+                if (!canUseAnonymousWeb()) {
+                    YoutubeDiagnostics.log(() -> "WEB: skipped (proof of origin or JavaScript "
+                            + "runtime unavailable)");
+                    if (firstResult == null) {
+                        firstResult = new PlayerResult(client, new JsonObject(), cpn,
+                                new ExtractionException("WEB client unavailable"));
+                    }
+                    failedClients.add(client);
+                    continue;
+                }
+                try {
+                    clientResponse = requestAnonymousWebPlayerResponse(contentCountry,
+                            localization, videoId, cpn);
+                } catch (final InterruptedIOException e) {
+                    throw e;
+                } catch (final ReCaptchaException e) {
+                    YoutubeDiagnostics.log(() -> "WEB: rate-limited (HTTP 429)");
+                    if (firstResult == null) {
+                        firstResult = new PlayerResult(client, new JsonObject(), cpn, e);
+                    }
+                    failedClients.add(client);
+                    continue;
+                } catch (final IOException | ExtractionException e) {
+                    if (firstResult == null) {
+                        throw e;
+                    }
+                    YoutubeDiagnostics.log(() -> "WEB: request failed ("
+                            + e.getClass().getSimpleName() + ")");
+                    failedClients.add(client);
+                    continue;
+                }
+                if (clientResponse == null) {
+                    if (firstResult == null) {
+                        firstResult = new PlayerResult(client, new JsonObject(), cpn,
+                                new ExtractionException(
+                                        "WEB client proof of origin is unavailable"));
+                    }
+                    failedClients.add(client);
+                    continue;
+                }
+            } else {
+                try {
+                    clientResponse = requestClientResponse(client, contentCountry,
+                            localization, videoId, cpn);
+                } catch (final ReCaptchaException e) {
+                    // A 429 on one client should fall through to the rest of the chain rather
+                    // than aborting immediately with a bot challenge.
+                    YoutubeDiagnostics.log(() -> client.name()
+                            + ": rate-limited (HTTP 429), trying next client");
+                    if (firstResult == null) {
+                        firstResult = new PlayerResult(client, new JsonObject(), cpn, e);
+                    }
+                    failedClients.add(client);
+                    continue;
+                }
+            }
             final JsonObject response = clientResponse.response();
 
             final Failure failure = findFailure(client, clientResponse.judged(), videoId);
             YoutubeDiagnostics.log(() -> describe(client, response, failure));
             if (failure == null) {
-                if (!client.areMuxedFormatsUsable()) {
-                    response.getObject(STREAMING_DATA).remove(FORMATS);
+                final JsonObject streamingData = response.getObject(STREAMING_DATA);
+                if (client.requiresJavaScript()) {
+                    removeFormatsWithoutAnAddress(streamingData);
+                    try {
+                        YoutubeJavaScriptPlayerManager.prepareStreamingData(videoId, streamingData);
+                    } catch (final ParsingException e) {
+                        YoutubeDiagnostics.log(() -> client.name()
+                                + ": the challenges of its streams could not be solved: "
+                                + e.getMessage());
+                        if (firstResult == null) {
+                            firstResult = new PlayerResult(client, response, cpn, e);
+                        }
+                        failedClients.add(client);
+                        continue;
+                    }
                 }
-                // Revalidate after dropping the unusable muxed formats: a client which had only
-                // those (e.g. ANDROID_VR) would otherwise be declared a success with zero streams,
-                // stopping the chain and preventing the Safari/Studio fallback.
+                if (!client.areMuxedFormatsUsable()) {
+                    streamingData.remove(FORMATS);
+                }
+                // Revalidate after dropping unusable formats: a client which had only those
+                // (e.g. ANDROID_VR muxed or WEB SABR-only) would otherwise be declared a success
+                // with zero streams, stopping the chain and preventing fallbacks.
                 final Failure afterFiltering = findFailure(client, response, videoId);
                 if (afterFiltering == null) {
                     health.recordSuccess(client);
@@ -787,6 +907,126 @@ public final class YoutubeStreamHelper {
 
         // The list of clients is not empty, so one of them has been tried
         return Objects.requireNonNull(firstResult);
+    }
+
+    @Nullable
+    private static PoTokenResult getAnonymousWebPoToken(@Nonnull final String videoId)
+            throws InterruptedIOException {
+        final PoTokenProvider provider = poTokenProvider;
+        if (provider == null) {
+            return null;
+        }
+        try {
+            final PoTokenResult result = provider.getWebClientPoToken(videoId);
+            if (result != null
+                    && !isNullOrEmpty(result.visitorData)
+                    && !isNullOrEmpty(result.playerRequestPoToken)) {
+                YoutubeDiagnostics.log(() -> "WEB: proof of origin available");
+                return result;
+            }
+            YoutubeDiagnostics.log(() -> "WEB: proof of origin provider returned no token");
+        } catch (final Exception e) {
+            if (e instanceof InterruptedIOException) {
+                throw (InterruptedIOException) e;
+            }
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedIOException("Playback proof generation was interrupted");
+            }
+            YoutubeDiagnostics.log(() -> "WEB: proof of origin provider failed ("
+                    + e.getClass().getSimpleName() + ")");
+        }
+        return null;
+    }
+
+    @Nullable
+    private static ClientResponse requestAnonymousWebPlayerResponse(
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final Localization localization,
+            @Nonnull final String videoId,
+            @Nonnull final String cpn) throws IOException, ExtractionException {
+        final PoTokenResult tokens = getAnonymousWebPoToken(videoId);
+        if (tokens == null) {
+            return null;
+        }
+
+        final InnertubeClientRequestInfo info = YoutubePlayerClient.WEB.createRequestInfo();
+        try {
+            info.clientInfo.clientVersion = getClientVersion();
+        } catch (final InterruptedIOException e) {
+            throw e;
+        } catch (final IOException | ExtractionException ignored) {
+            // Fall back to the profile's built-in or remote-configured client version.
+        }
+        info.clientInfo.visitorData = tokens.visitorData;
+
+        final int signatureTimestamp;
+        try {
+            signatureTimestamp = YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId);
+        } catch (final ParsingException e) {
+            YoutubeDiagnostics.log(() -> "WEB: could not get signatureTimestamp: "
+                    + e.getMessage());
+            return null;
+        }
+
+        final JsonObject response = postAnonymousWebPlayerRequest(info, tokens,
+                signatureTimestamp, contentCountry, localization, videoId, cpn);
+        if (isPlayabilityStatusOk(response) || isEnglish(localization)) {
+            return new ClientResponse(response, response);
+        }
+
+        try {
+            final JsonObject englishResponse = postAnonymousWebPlayerRequest(info, tokens,
+                    signatureTimestamp, contentCountry, Localization.DEFAULT, videoId, cpn);
+            return new ClientResponse(response,
+                    isPlayabilityStatusOk(englishResponse) ? response : englishResponse);
+        } catch (final InterruptedIOException e) {
+            throw e;
+        } catch (final IOException | ExtractionException e) {
+            return new ClientResponse(response, response);
+        }
+    }
+
+    @Nonnull
+    private static JsonObject postAnonymousWebPlayerRequest(
+            @Nonnull final InnertubeClientRequestInfo info,
+            @Nonnull final PoTokenResult tokens,
+            final int signatureTimestamp,
+            @Nonnull final ContentCountry contentCountry,
+            @Nonnull final Localization localization,
+            @Nonnull final String videoId,
+            @Nonnull final String cpn) throws IOException, ExtractionException {
+        final JsonBuilder<JsonObject> builder = prepareJsonBuilder(localization, contentCountry,
+                info, null);
+        builder.object("playbackContext")
+                .object("contentPlaybackContext")
+                .value("signatureTimestamp", signatureTimestamp)
+                .value("html5Preference", "HTML5_PREF_WANTS")
+                .end()
+                .end();
+        builder.object("serviceIntegrityDimensions")
+                .value("poToken", tokens.playerRequestPoToken)
+                .end();
+        addVideoIdCpnAndOkChecks(builder, videoId, cpn);
+
+        final Map<String, List<String>> headers = new HashMap<>(getYouTubeHeaders());
+        headers.put("User-Agent", List.of(YoutubePlayerClient.WEB.getUserAgent(localization)));
+        headers.put("X-YouTube-Client-Name", List.of(info.clientInfo.clientId));
+        headers.put("X-YouTube-Client-Version", List.of(info.clientInfo.clientVersion));
+        if (YoutubeAuth.isSafeHeaderValue(tokens.visitorData)) {
+            headers.put("X-Goog-Visitor-Id", List.of(tokens.visitorData));
+        }
+
+        final byte[] body = JsonWriter.string(builder.done()).getBytes(StandardCharsets.UTF_8);
+        final String url = YOUTUBEI_V1_URL + PLAYER + "?" + DISABLE_PRETTY_PRINT_PARAMETER;
+        final JsonObject response = YoutubeRetry.withRetry(() ->
+                JsonUtils.toJsonObject(getValidJsonResponseBody(
+                        YoutubeRetry.checkServerError(getDownloader().postWithContentTypeJson(
+                                url, headers, body, localization)))));
+        if (!isNullOrEmpty(tokens.streamingDataPoToken) && response.has(STREAMING_DATA)) {
+            response.getObject(STREAMING_DATA).put(STREAMING_PO_TOKEN,
+                    tokens.streamingDataPoToken);
+        }
+        return response;
     }
 
     /**
@@ -833,11 +1073,11 @@ public final class YoutubeStreamHelper {
             return clientLevelFailure(client, "player response has no streams");
         }
 
-        if (client.requiresAccount() && !hasFormatWithAnUrl(streamingData)
+        if ((client.requiresAccount() || client.requiresJavaScript())
+                && !hasFormatWithAnUrl(streamingData)
                 && isNullOrEmpty(streamingData.getString(HLS_MANIFEST_URL))
                 && isNullOrEmpty(streamingData.getString(DASH_MANIFEST_URL))) {
-            // The streams of an account can be only served by the protocol which the extractor
-            // does not have (SABR), in which case the formats are there with no address
+            // Browser responses can contain only SABR formats without direct URLs.
             return clientLevelFailure(client, "player response has streams which have no URL");
         }
 

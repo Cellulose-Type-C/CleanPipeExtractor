@@ -110,6 +110,16 @@ public final class InnertubeClientRequestInfo {
     }
 
     @Nonnull
+    static InnertubeClientRequestInfo ofWebClient(@Nonnull final YoutubeClientProfile profile) {
+        return new InnertubeClientRequestInfo(
+                new InnertubeClientRequestInfo.ClientInfo(
+                        WEB_CLIENT_NAME, profile.clientVersion(), WEB_CLIENT_ID,
+                        WATCH_CLIENT_SCREEN, null),
+                new InnertubeClientRequestInfo.DeviceInfo(DESKTOP_CLIENT_PLATFORM, null, null,
+                        null, null, -1));
+    }
+
+    @Nonnull
     public static InnertubeClientRequestInfo ofWebMusicAnalyticsChartsClient() {
         return new InnertubeClientRequestInfo(
                 new InnertubeClientRequestInfo.ClientInfo(WEB_MUSIC_ANALYTICS_CLIENT_NAME,

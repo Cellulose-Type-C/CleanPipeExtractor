@@ -674,7 +674,9 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         assertPageFetched();
         // findFailure() counts a DASH-only response as playable, so the URL must be exposed here;
         // the base implementation would otherwise return "" and the collector would see no stream.
-        return getManifestUrl("dash", List.of(new Pair<>(clientStreamingData, null)), "");
+        final String poToken = clientStreamingData == null ? null
+                : clientStreamingData.getString(YoutubeStreamHelper.STREAMING_PO_TOKEN, null);
+        return getManifestUrl("dash", List.of(new Pair<>(clientStreamingData, poToken)), "");
     }
 
     @Nonnull

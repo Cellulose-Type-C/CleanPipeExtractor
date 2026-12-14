@@ -106,6 +106,18 @@ public enum YoutubePlayerClient {
             Traits.MOBILE),
 
     /**
+     * Anonymous desktop web playback backed by proof-of-origin ({@code poToken}) and the
+     * JavaScript player challenge solver. Used as a fallback when mobile clients are refused
+     * (bot check, rate limit, or HTTP 403 on media URLs).
+     */
+    WEB(ClientsConstants.WEB_CLIENT_NAME,
+            new YoutubeClientProfile(ClientsConstants.WEB_HARDCODED_CLIENT_VERSION,
+                    null, null, -1, null, true),
+            InnertubeClientRequestInfo::ofWebClient,
+            (profile, localization) -> ClientsConstants.WEB_USER_AGENT,
+            new Traits(false, true, null, false)),
+
+    /**
      * Normal signed-in YouTube using Safari's browser identity. Only combined HLS streams are
      * offered; unavailable or rejected HLS falls back to Studio.
      */
@@ -133,7 +145,7 @@ public enum YoutubePlayerClient {
      * The clients which work without an account, in the order in which they are tried.
      */
     public static final List<YoutubePlayerClient> DEFAULT_CHAIN =
-            List.of(VISIONOS, IOS, ANDROID_VR, ANDROID);
+            List.of(ANDROID_VR, VISIONOS, IOS, ANDROID, WEB);
 
     /**
      * The clients which take an account, in the order in which they are tried for a signed in
@@ -314,15 +326,23 @@ public enum YoutubePlayerClient {
     @Nonnull
     public static Optional<YoutubePlayerClient> ofStreamingUrl(
             @Nonnull final String streamingUrl) {
+        final boolean isHls = streamingUrl.contains(".m3u8")
+                || streamingUrl.contains("manifest.googlevideo.com");
         for (final YoutubePlayerClient client : values()) {
+            if (client == WEB_SAFARI) {
+                continue;
+            }
             if (client.streamingUrlPattern.matcher(streamingUrl).find()) {
+                if (client == WEB && isHls && !streamingUrl.contains("pot=")) {
+                    return Optional.of(WEB_SAFARI);
+                }
                 return Optional.of(client);
             }
         }
         // Only the browser Safari client plays HLS without a recognizable client parameter.
         // visionOS and iOS also return HLS manifests, but their URLs carry their client identity
         // (matched above), so an unattributed HLS URL here is genuinely Safari's.
-        if (streamingUrl.contains(".m3u8") || streamingUrl.contains("manifest.googlevideo.com")) {
+        if (isHls) {
             return Optional.of(WEB_SAFARI);
         }
         return Optional.empty();
