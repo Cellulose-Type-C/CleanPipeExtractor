@@ -123,6 +123,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
 
     private JsonObject playerResponse;
     private JsonObject nextResponse;
+    private boolean webHasPaidPromotion = false;
 
     /**
      * The client which the player response and the streaming data come from.
@@ -1016,6 +1017,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             if (webPlayerResponse == null) {
                 throw new IllegalStateException("No WEB player response");
             }
+            webHasPaidPromotion = hasPaidPromotionOverlay(webPlayerResponse);
 
             // The microformat JSON object of the content is only returned on the WEB client,
             // so we need to store it instead of getting it directly from the playerResponse
@@ -1697,10 +1699,14 @@ public class YoutubeStreamExtractor extends StreamExtractor {
 
     @Override
     public boolean hasPaidPromotion() {
-        if (playerResponse == null) {
+        return webHasPaidPromotion || hasPaidPromotionOverlay(playerResponse);
+    }
+
+    private static boolean hasPaidPromotionOverlay(@Nullable final JsonObject response) {
+        if (response == null) {
             return false;
         }
-        final JsonObject overlay = playerResponse.getObject("paidContentOverlay");
+        final JsonObject overlay = response.getObject("paidContentOverlay");
         if (overlay == null || !overlay.has("paidContentOverlayRenderer")) {
             return false;
         }
@@ -1724,10 +1730,10 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     @Nonnull
     private static List<HeatmapMarker> extractEntityHeatmapMarkers(
             @Nonnull final JsonObject response) {
-        final JsonArray mutations = response
-                .getObject("frameworkUpdates")
-                .getObject("entityBatchUpdate")
-                .getArray("mutations");
+        final JsonObject frameworkUpdates = response.getObject("frameworkUpdates");
+        final JsonObject batchUpdate = frameworkUpdates != null
+                ? frameworkUpdates.getObject("entityBatchUpdate") : null;
+        final JsonArray mutations = batchUpdate != null ? batchUpdate.getArray("mutations") : null;
         if (mutations == null || mutations.isEmpty()) {
             return Collections.emptyList();
         }
@@ -1735,11 +1741,13 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             if (!(item instanceof JsonObject)) {
                 continue;
             }
-            final JsonObject markersList = ((JsonObject) item)
-                    .getObject("payload")
-                    .getObject("macroMarkersListEntity")
-                    .getObject("markersList");
-            if (!"MARKER_TYPE_HEATMAP".equals(markersList.getString("markerType"))) {
+            final JsonObject payload = ((JsonObject) item).getObject("payload");
+            final JsonObject entity = payload != null
+                    ? payload.getObject("macroMarkersListEntity") : null;
+            final JsonObject markersList = entity != null
+                    ? entity.getObject("markersList") : null;
+            if (markersList == null
+                    || !"MARKER_TYPE_HEATMAP".equals(markersList.getString("markerType"))) {
                 continue;
             }
             final JsonArray rawMarkers = markersList.getArray("markers");
@@ -1758,14 +1766,19 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     @Nonnull
     private static List<HeatmapMarker> extractLegacyHeatmapMarkers(
             @Nonnull final JsonObject response) {
-        final JsonArray markersMap = response
-                .getObject("playerOverlays")
-                .getObject("playerOverlayRenderer")
-                .getObject("decoratedPlayerBarRenderer")
-                .getObject("decoratedPlayerBarRenderer")
-                .getObject("playerBar")
-                .getObject("multiMarkersPlayerBarRenderer")
-                .getArray("markersMap");
+        final JsonObject playerOverlays = response.getObject("playerOverlays");
+        final JsonObject overlayRenderer = playerOverlays != null
+                ? playerOverlays.getObject("playerOverlayRenderer") : null;
+        final JsonObject decoratedOuter = overlayRenderer != null
+                ? overlayRenderer.getObject("decoratedPlayerBarRenderer") : null;
+        final JsonObject decoratedInner = decoratedOuter != null
+                ? decoratedOuter.getObject("decoratedPlayerBarRenderer") : null;
+        final JsonObject playerBar = decoratedInner != null
+                ? decoratedInner.getObject("playerBar") : null;
+        final JsonObject multiMarkers = playerBar != null
+                ? playerBar.getObject("multiMarkersPlayerBarRenderer") : null;
+        final JsonArray markersMap = multiMarkers != null
+                ? multiMarkers.getArray("markersMap") : null;
         if (markersMap == null || markersMap.isEmpty()) {
             return Collections.emptyList();
         }
@@ -1777,11 +1790,12 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             if (!"HEATSEEKER".equals(entry.getString("key"))) {
                 continue;
             }
-            final JsonArray heatMarkers = entry
-                    .getObject("value")
-                    .getObject("heatmap")
-                    .getObject("heatmapRenderer")
-                    .getArray("heatMarkers");
+            final JsonObject value = entry.getObject("value");
+            final JsonObject heatmap = value != null ? value.getObject("heatmap") : null;
+            final JsonObject renderer = heatmap != null
+                    ? heatmap.getObject("heatmapRenderer") : null;
+            final JsonArray heatMarkers = renderer != null
+                    ? renderer.getArray("heatMarkers") : null;
             if (heatMarkers == null || heatMarkers.isEmpty()) {
                 continue;
             }
@@ -1824,6 +1838,7 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             }
             result.add(new HeatmapMarker(startMs, durationMs, intensity));
         }
+        result.sort((a, b) -> Long.compare(a.getStartMillis(), b.getStartMillis()));
         return result;
     }
 
