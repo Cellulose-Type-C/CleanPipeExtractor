@@ -593,6 +593,27 @@ public abstract class StreamExtractor extends Extractor {
         return ContentAvailability.UNKNOWN;
     }
 
+    /**
+     * Whether the creator disclosed that this stream includes paid promotion.
+     *
+     * @return {@code true} if the service reports a paid promotion disclosure, {@code false}
+     * otherwise
+     */
+    public boolean hasPaidPromotion() throws ParsingException {
+        return false;
+    }
+
+    /**
+     * Normalized engagement markers for a "Most Replayed" seek-bar heatmap, if provided by the
+     * service.
+     *
+     * @return the ordered list of heatmap markers, or an empty list if unavailable
+     */
+    @Nonnull
+    public List<HeatmapMarker> getHeatmapMarkers() throws ParsingException {
+        return Collections.emptyList();
+    }
+
     public enum Privacy {
         PUBLIC,
         UNLISTED,

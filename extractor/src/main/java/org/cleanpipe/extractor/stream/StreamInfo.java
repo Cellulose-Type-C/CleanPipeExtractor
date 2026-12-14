@@ -356,6 +356,16 @@ public class StreamInfo extends Info {
         } catch (final Exception e) {
             streamInfo.addError(e);
         }
+        try {
+            streamInfo.setHasPaidPromotion(extractor.hasPaidPromotion());
+        } catch (final Exception e) {
+            streamInfo.addError(e);
+        }
+        try {
+            streamInfo.setHeatmapMarkers(extractor.getHeatmapMarkers());
+        } catch (final Exception e) {
+            streamInfo.addError(e);
+        }
 
         streamInfo.setRelatedItems(ExtractorHelper.getRelatedItemsOrLogError(streamInfo,
                 extractor));
@@ -409,6 +419,9 @@ public class StreamInfo extends Info {
     private boolean shortFormContent = false;
     @Nonnull
     private ContentAvailability contentAvailability = ContentAvailability.AVAILABLE;
+    private boolean hasPaidPromotion = false;
+    @Nonnull
+    private List<HeatmapMarker> heatmapMarkers = List.of();
 
     /**
      * Preview frames, e.g. for the storyboard / seekbar thumbnail preview
@@ -763,5 +776,22 @@ public class StreamInfo extends Info {
 
     public void setContentAvailability(@Nonnull final ContentAvailability availability) {
         this.contentAvailability = availability;
+    }
+
+    public boolean hasPaidPromotion() {
+        return hasPaidPromotion;
+    }
+
+    public void setHasPaidPromotion(final boolean paidPromotion) {
+        this.hasPaidPromotion = paidPromotion;
+    }
+
+    @Nonnull
+    public List<HeatmapMarker> getHeatmapMarkers() {
+        return heatmapMarkers;
+    }
+
+    public void setHeatmapMarkers(@Nonnull final List<HeatmapMarker> markers) {
+        this.heatmapMarkers = markers;
     }
 }
