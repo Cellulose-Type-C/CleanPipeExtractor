@@ -73,6 +73,7 @@ import org.cleanpipe.extractor.stream.AudioStream;
 import org.cleanpipe.extractor.stream.DeliveryMethod;
 import org.cleanpipe.extractor.stream.Description;
 import org.cleanpipe.extractor.stream.Frameset;
+import org.cleanpipe.extractor.stream.HeatmapMarker;
 import org.cleanpipe.extractor.stream.Stream;
 import org.cleanpipe.extractor.stream.StreamExtractor;
 import org.cleanpipe.extractor.stream.StreamSegment;
@@ -1692,6 +1693,170 @@ public class YoutubeStreamExtractor extends StreamExtractor {
                 .getObject("results")
                 .getObject("results")
                 .getArray("contents"));
+    }
+
+    @Override
+    public boolean hasPaidPromotion() {
+        if (playerResponse == null) {
+            return false;
+        }
+        final JsonObject overlay = playerResponse.getObject("paidContentOverlay");
+        if (overlay == null || !overlay.has("paidContentOverlayRenderer")) {
+            return false;
+        }
+        final JsonObject renderer = overlay.getObject("paidContentOverlayRenderer");
+        return renderer != null && !renderer.isEmpty();
+    }
+
+    @Nonnull
+    @Override
+    public List<HeatmapMarker> getHeatmapMarkers() {
+        if (nextResponse == null) {
+            return Collections.emptyList();
+        }
+        final List<HeatmapMarker> markers = extractEntityHeatmapMarkers(nextResponse);
+        if (!markers.isEmpty()) {
+            return markers;
+        }
+        return extractLegacyHeatmapMarkers(nextResponse);
+    }
+
+    @Nonnull
+    private static List<HeatmapMarker> extractEntityHeatmapMarkers(
+            @Nonnull final JsonObject response) {
+        final JsonArray mutations = response
+                .getObject("frameworkUpdates")
+                .getObject("entityBatchUpdate")
+                .getArray("mutations");
+        if (mutations == null || mutations.isEmpty()) {
+            return Collections.emptyList();
+        }
+        for (final Object item : mutations) {
+            if (!(item instanceof JsonObject)) {
+                continue;
+            }
+            final JsonObject markersList = ((JsonObject) item)
+                    .getObject("payload")
+                    .getObject("macroMarkersListEntity")
+                    .getObject("markersList");
+            if (!"MARKER_TYPE_HEATMAP".equals(markersList.getString("markerType"))) {
+                continue;
+            }
+            final JsonArray rawMarkers = markersList.getArray("markers");
+            if (rawMarkers == null || rawMarkers.isEmpty()) {
+                continue;
+            }
+            return parseHeatmapArray(rawMarkers,
+                    "startMillis",
+                    "durationMillis",
+                    "intensityScoreNormalized",
+                    null);
+        }
+        return Collections.emptyList();
+    }
+
+    @Nonnull
+    private static List<HeatmapMarker> extractLegacyHeatmapMarkers(
+            @Nonnull final JsonObject response) {
+        final JsonArray markersMap = response
+                .getObject("playerOverlays")
+                .getObject("playerOverlayRenderer")
+                .getObject("decoratedPlayerBarRenderer")
+                .getObject("decoratedPlayerBarRenderer")
+                .getObject("playerBar")
+                .getObject("multiMarkersPlayerBarRenderer")
+                .getArray("markersMap");
+        if (markersMap == null || markersMap.isEmpty()) {
+            return Collections.emptyList();
+        }
+        for (final Object item : markersMap) {
+            if (!(item instanceof JsonObject)) {
+                continue;
+            }
+            final JsonObject entry = (JsonObject) item;
+            if (!"HEATSEEKER".equals(entry.getString("key"))) {
+                continue;
+            }
+            final JsonArray heatMarkers = entry
+                    .getObject("value")
+                    .getObject("heatmap")
+                    .getObject("heatmapRenderer")
+                    .getArray("heatMarkers");
+            if (heatMarkers == null || heatMarkers.isEmpty()) {
+                continue;
+            }
+            return parseHeatmapArray(heatMarkers,
+                    "timeRangeStartMillis",
+                    "markerDurationMillis",
+                    "heatMarkerIntensityScoreNormalized",
+                    "heatMarkerRenderer");
+        }
+        return Collections.emptyList();
+    }
+
+    @Nonnull
+    private static List<HeatmapMarker> parseHeatmapArray(
+            @Nonnull final JsonArray array,
+            @Nonnull final String startKey,
+            @Nonnull final String durationKey,
+            @Nonnull final String intensityKey,
+            @Nullable final String wrapperKey) {
+        final int maxMarkers = 500;
+        final List<HeatmapMarker> result = new ArrayList<>(Math.min(array.size(), maxMarkers));
+        for (final Object raw : array) {
+            if (result.size() >= maxMarkers) {
+                break;
+            }
+            if (!(raw instanceof JsonObject)) {
+                continue;
+            }
+            final JsonObject entry = wrapperKey != null
+                    ? ((JsonObject) raw).getObject(wrapperKey)
+                    : (JsonObject) raw;
+            if (entry == null || entry.isEmpty()) {
+                continue;
+            }
+            final long startMs = parseLongFlexible(entry, startKey);
+            final long durationMs = parseLongFlexible(entry, durationKey);
+            final double intensity = parseDoubleFlexible(entry, intensityKey);
+            if (startMs < 0L || durationMs <= 0L || Double.isNaN(intensity)) {
+                continue;
+            }
+            result.add(new HeatmapMarker(startMs, durationMs, intensity));
+        }
+        return result;
+    }
+
+    private static long parseLongFlexible(@Nonnull final JsonObject obj,
+                                          @Nonnull final String key) {
+        final Object raw = obj.get(key);
+        if (raw instanceof Number) {
+            return ((Number) raw).longValue();
+        }
+        if (raw instanceof String) {
+            try {
+                return Long.parseLong(((String) raw).trim());
+            } catch (final NumberFormatException ignored) {
+                return -1L;
+            }
+        }
+        return -1L;
+    }
+
+    private static double parseDoubleFlexible(@Nonnull final JsonObject obj,
+                                              @Nonnull final String key) {
+        final Object raw = obj.get(key);
+        if (raw instanceof Number) {
+            return ((Number) raw).doubleValue();
+        }
+        if (raw instanceof String) {
+            try {
+                return Double.parseDouble(((String) raw).trim());
+            } catch (final NumberFormatException ignored) {
+                return Double.NaN;
+            }
+        }
+        return Double.NaN;
     }
 
     /**
