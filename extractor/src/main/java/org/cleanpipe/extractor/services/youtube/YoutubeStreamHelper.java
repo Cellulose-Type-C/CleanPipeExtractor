@@ -1153,7 +1153,7 @@ public final class YoutubeStreamHelper {
     private static Map<String, List<String>> getWebEmbeddedHeaders(
             @Nonnull final InnertubeClientRequestInfo info,
             @Nonnull final Localization localization,
-            @Nullable final String visitorData) {
+            @Nullable final String visitorData) throws ExtractionException, IOException {
         final Map<String, List<String>> headers = new HashMap<>(getYouTubeHeaders());
         headers.put("User-Agent",
                 List.of(YoutubePlayerClient.WEB_EMBEDDED.getUserAgent(localization)));
