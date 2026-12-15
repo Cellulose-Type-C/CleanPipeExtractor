@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -33,9 +34,34 @@ public final class YoutubePlaybackRecovery {
      * already rejected during the retry cooldown
      */
     public static synchronized boolean reportFailure(@Nonnull final String videoId,
-                                                      @Nonnull final String mediaUrl) {
-        final YoutubePlayerClient client =
+                                                     @Nonnull final String mediaUrl) {
+        return reportFailure(videoId, mediaUrl, Collections.emptyList());
+    }
+
+    /**
+     * @param videoId the video whose media request was rejected
+     * @param mediaUrl the rejected media URL, used only to identify its client, never stored
+     * @param fallbackUrls active stream URLs to inspect if {@code mediaUrl} does not identify a
+     * client (for example after a redirect or on a manifest/container parse error)
+     * @return true if a fresh extraction with another client is allowed; false if this client was
+     * already rejected during the retry cooldown
+     */
+    public static synchronized boolean reportFailure(@Nonnull final String videoId,
+                                                     @Nonnull final String mediaUrl,
+                                                     @Nonnull final List<String> fallbackUrls) {
+        YoutubePlayerClient client =
                 YoutubePlayerClient.ofStreamingUrl(mediaUrl).orElse(null);
+        if (client == null) {
+            for (final String candidate : fallbackUrls) {
+                if (candidate == null || candidate.isEmpty()) {
+                    continue;
+                }
+                client = YoutubePlayerClient.ofStreamingUrl(candidate).orElse(null);
+                if (client != null) {
+                    break;
+                }
+            }
+        }
         final long now = System.nanoTime();
         Failure entry = FAILURES.get(videoId);
         if (entry != null && now - entry.lastTime >= TTL_NANOS) {
@@ -67,8 +93,9 @@ public final class YoutubePlaybackRecovery {
         if (client == YoutubePlayerClient.WEB_SAFARI) {
             YoutubeSafariHls.reportPlaybackFailure(videoId);
         }
+        final YoutubePlayerClient resolvedClient = client;
         YoutubeDiagnostics.log(() -> "YouTube media rejected"
-                + (client != null ? " (" + client.name() + ")" : "")
+                + (resolvedClient != null ? " (" + resolvedClient.name() + ")" : "")
                 + "; fetching a fresh playback route");
         return true;
     }

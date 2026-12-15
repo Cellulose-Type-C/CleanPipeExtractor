@@ -157,7 +157,7 @@ public enum YoutubePlayerClient {
      * The clients which work without an account, in the order in which they are tried.
      */
     public static final List<YoutubePlayerClient> DEFAULT_CHAIN =
-            List.of(ANDROID_VR, VISIONOS, IOS, ANDROID, WEB_EMBEDDED, WEB);
+            List.of(VISIONOS, IOS, ANDROID, ANDROID_VR, WEB_EMBEDDED, WEB);
 
     /**
      * The clients which take an account, in the order in which they are tried for a signed in

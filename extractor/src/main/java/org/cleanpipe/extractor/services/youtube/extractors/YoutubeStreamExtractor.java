@@ -1325,9 +1325,9 @@ public class YoutubeStreamExtractor extends StreamExtractor {
                             return buildAndAddItagInfoToList(videoId, formatData, itagItem,
                                     itagItem.itagType, contentPlaybackNonce, streamingPoToken);
                         }
-                    } catch (final ExtractionException ignored) {
+                    } catch (final ExtractionException | RuntimeException ignored) {
                         // If the itag is not supported, the n parameter of HTML5 clients cannot be
-                        // decoded or buildAndAddItagInfoToList fails, we end up here
+                        // decoded or a single format entry is malformed, skip only that stream
                     }
                     return null;
                 })
@@ -1335,12 +1335,37 @@ public class YoutubeStreamExtractor extends StreamExtractor {
     }
 
     /** Parses a DASH byte offset without overflowing int; out-of-range values become -1. */
-    private static int parseByteOffset(@Nonnull final String value) {
+    private static int parseByteOffset(@Nullable final String value) {
+        if (isNullOrEmpty(value)) {
+            return -1;
+        }
         try {
             final long parsed = Long.parseLong(value);
             return parsed >= Integer.MIN_VALUE && parsed <= Integer.MAX_VALUE ? (int) parsed : -1;
         } catch (final NumberFormatException e) {
             return -1;
+        }
+    }
+
+    private static int parseIntOrDefault(@Nullable final String value, final int fallback) {
+        if (isNullOrEmpty(value)) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(value);
+        } catch (final NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static long parseLongOrDefault(@Nullable final String value, final long fallback) {
+        if (isNullOrEmpty(value)) {
+            return fallback;
+        }
+        try {
+            return Long.parseLong(value);
+        } catch (final NumberFormatException e) {
+            return fallback;
         }
     }
 
@@ -1402,22 +1427,27 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         final JsonObject initRange = formatData.getObject("initRange");
         final JsonObject indexRange = formatData.getObject("indexRange");
         final String mimeType = formatData.getString("mimeType", "");
-        final String codec = mimeType.contains("codecs")
-                ? mimeType.split("\"")[1] : "";
+        final String[] mimeParts = mimeType.contains("codecs") ? mimeType.split("\"") : null;
+        final String codec = mimeParts != null && mimeParts.length > 1 ? mimeParts[1] : "";
 
         itagItem.setBitrate(formatData.getInt("bitrate"));
         itagItem.setWidth(formatData.getInt("width"));
         itagItem.setHeight(formatData.getInt("height"));
         // Byte offsets can exceed Integer.MAX_VALUE on large media files. Parse as long and clamp
         // rather than throwing NumberFormatException, which would abort the entire stream list.
-        itagItem.setInitStart(parseByteOffset(initRange.getString("start", "-1")));
-        itagItem.setInitEnd(parseByteOffset(initRange.getString("end", "-1")));
-        itagItem.setIndexStart(parseByteOffset(indexRange.getString("start", "-1")));
-        itagItem.setIndexEnd(parseByteOffset(indexRange.getString("end", "-1")));
+        itagItem.setInitStart(parseByteOffset(
+                initRange != null ? initRange.getString("start", "-1") : "-1"));
+        itagItem.setInitEnd(parseByteOffset(
+                initRange != null ? initRange.getString("end", "-1") : "-1"));
+        itagItem.setIndexStart(parseByteOffset(
+                indexRange != null ? indexRange.getString("start", "-1") : "-1"));
+        itagItem.setIndexEnd(parseByteOffset(
+                indexRange != null ? indexRange.getString("end", "-1") : "-1"));
         itagItem.setQuality(formatData.getString("quality"));
         itagItem.setCodec(codec);
         itagItem.setIsDrc(formatData.getBoolean("isDrc", false));
-        itagItem.setLastModified(Long.parseLong(formatData.getString("lastModified", "-1")));
+        itagItem.setLastModified(parseLongOrDefault(
+                formatData.getString("lastModified"), ItagItem.LAST_MODIFIED_UNKOWN));
         itagItem.setXtags(formatData.getString("xtags"));
 
         if (streamType == StreamType.LIVE_STREAM || streamType == StreamType.POST_LIVE_STREAM) {
@@ -1427,8 +1457,9 @@ public class YoutubeStreamExtractor extends StreamExtractor {
         if (itagType == ItagItem.ItagType.VIDEO || itagType == ItagItem.ItagType.VIDEO_ONLY) {
             itagItem.setFps(formatData.getInt("fps"));
         } else if (itagType == ItagItem.ItagType.AUDIO) {
-            // YouTube return the audio sample rate as a string
-            itagItem.setSampleRate(Integer.parseInt(formatData.getString("audioSampleRate")));
+            // YouTube returns the audio sample rate as a string; some formats omit it.
+            itagItem.setSampleRate(parseIntOrDefault(
+                    formatData.getString("audioSampleRate"), ItagItem.SAMPLE_RATE_UNKNOWN));
             itagItem.setAudioChannels(formatData.getInt("audioChannels",
                     // Most audio streams have two audio channels, so use this value if the real
                     // count cannot be extracted
@@ -1437,31 +1468,32 @@ public class YoutubeStreamExtractor extends StreamExtractor {
                     // YoutubeDashManifestCreatorUtils
                     2));
 
-            final String audioTrackId = formatData.getObject("audioTrack")
-                    .getString("id");
-            if (!isNullOrEmpty(audioTrackId)) {
-                itagItem.setAudioTrackId(audioTrackId);
-                final int audioTrackIdLastLocaleCharacter = audioTrackId.indexOf(".");
-                if (audioTrackIdLastLocaleCharacter != -1) {
-                    // Audio tracks IDs are in the form LANGUAGE_CODE.TRACK_NUMBER
-                    LocaleCompat.forLanguageTag(
-                            audioTrackId.substring(0, audioTrackIdLastLocaleCharacter)
-                    ).ifPresent(itagItem::setAudioLocale);
-                }
-                itagItem.setAudioTrackType(
-                        YoutubeParsingHelper.extractAudioTrackType(itagItem.getXtags()));
-            }
-
             final JsonObject audioTrack = formatData.getObject("audioTrack");
-            itagItem.setAudioTrackName(audioTrack.getString("displayName"));
-            itagItem.setAutoGenerated(audioTrack.getBoolean("isAutoDubbed", false));
+            if (audioTrack != null) {
+                final String audioTrackId = audioTrack.getString("id");
+                if (!isNullOrEmpty(audioTrackId)) {
+                    itagItem.setAudioTrackId(audioTrackId);
+                    final int audioTrackIdLastLocaleCharacter = audioTrackId.indexOf(".");
+                    if (audioTrackIdLastLocaleCharacter != -1) {
+                        // Audio tracks IDs are in the form LANGUAGE_CODE.TRACK_NUMBER
+                        LocaleCompat.forLanguageTag(
+                                audioTrackId.substring(0, audioTrackIdLastLocaleCharacter)
+                        ).ifPresent(itagItem::setAudioLocale);
+                    }
+                    itagItem.setAudioTrackType(
+                            YoutubeParsingHelper.extractAudioTrackType(itagItem.getXtags()));
+                }
+
+                itagItem.setAudioTrackName(audioTrack.getString("displayName"));
+                itagItem.setAutoGenerated(audioTrack.getBoolean("isAutoDubbed", false));
+            }
         }
 
-        // YouTube return the content length and the approximate duration as strings
-        itagItem.setContentLength(Long.parseLong(formatData.getString("contentLength",
-                String.valueOf(CONTENT_LENGTH_UNKNOWN))));
-        itagItem.setApproxDurationMs(Long.parseLong(formatData.getString("approxDurationMs",
-                String.valueOf(APPROX_DURATION_MS_UNKNOWN))));
+        // YouTube returns the content length and the approximate duration as strings
+        itagItem.setContentLength(parseLongOrDefault(
+                formatData.getString("contentLength"), CONTENT_LENGTH_UNKNOWN));
+        itagItem.setApproxDurationMs(parseLongOrDefault(
+                formatData.getString("approxDurationMs"), APPROX_DURATION_MS_UNKNOWN));
 
         final ItagInfo itagInfo = new ItagInfo(streamUrl, itagItem);
 
